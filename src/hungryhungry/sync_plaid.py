@@ -9,6 +9,8 @@ import json
 import os
 from dataclasses import dataclass, field
 
+from dotenv import load_dotenv
+
 from hungryhungry import config, plaid_client
 from hungryhungry.db import db_setup
 from hungryhungry.locking import job_lock
@@ -126,6 +128,15 @@ def _upsert_transactions(conn, transactions: list[dict], account_id_by_plaid_id:
 
 
 def run_sync() -> SyncSummary:
+    # Re-read .env fresh on every call, overriding whatever this process
+    # already had in os.environ. Without this, a long-running process
+    # (e.g. Streamlit, or this same native app session) would never see an
+    # access token for an institution linked after that process started -
+    # institutions can be linked at any time via the Link windows, which
+    # run in a *different* process (plaid_link_server.py) that writes to
+    # .env but can't reach into this process's environment directly.
+    load_dotenv(config.ENV_PATH, override=True)
+
     summary = SyncSummary()
     with job_lock("plaid_sync"):
         started_at = dt.datetime.now().isoformat()

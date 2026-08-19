@@ -1,3 +1,4 @@
+import os
 from unittest.mock import patch
 
 import pytest
@@ -33,6 +34,13 @@ FAKE_TXN = {
 def isolated_env(tmp_path, monkeypatch):
     monkeypatch.setattr(config, "DB_PATH", tmp_path / "test.db")
     monkeypatch.setattr(config, "LOCKS_DIR", tmp_path / "locks")
+    # run_sync() reloads .env fresh (override=True) on every call - point it
+    # at an empty file so that reload has nothing to clobber the env vars
+    # set below with (the real project .env has blank placeholder lines for
+    # unlinked institutions, which would otherwise override these to "").
+    empty_env_path = tmp_path / ".env"
+    empty_env_path.write_text("")
+    monkeypatch.setattr(config, "ENV_PATH", empty_env_path)
     monkeypatch.setenv("PLAID_ACCESS_TOKEN_CHASE", "fake-access-token")
     db_setup.init_db(config.DB_PATH)
     with db_setup.get_connection() as conn:
@@ -120,6 +128,44 @@ def test_run_sync_continues_after_one_institution_fails(isolated_env):
 
     assert summary.items_synced == 1  # Chase still succeeded
     assert len(summary.errors) == 1  # BofA's missing token was recorded, not raised
+
+
+def test_run_sync_picks_up_a_token_written_to_env_file_after_process_start(tmp_path, monkeypatch):
+    """Simulates linking a new institution via the Link window (a separate
+    process that writes to .env) while this process is already running,
+    without the token ever having been set via os.environ directly - only
+    load_dotenv(override=True) inside run_sync() can make this pass."""
+    monkeypatch.setattr(config, "DB_PATH", tmp_path / "test.db")
+    monkeypatch.setattr(config, "LOCKS_DIR", tmp_path / "locks")
+    env_path = tmp_path / ".env"
+    monkeypatch.setattr(config, "ENV_PATH", env_path)
+    monkeypatch.delenv("PLAID_ACCESS_TOKEN_CHASE", raising=False)
+
+    db_setup.init_db(config.DB_PATH)
+    with db_setup.get_connection() as conn:
+        conn.execute(
+            "INSERT INTO plaid_items (item_id, institution_name, access_token_env_var) "
+            "VALUES (?, ?, ?)",
+            ("item-1", "Chase", "PLAID_ACCESS_TOKEN_CHASE"),
+        )
+        conn.commit()
+
+    # Written directly to the .env file, exactly as plaid_link_server.py's
+    # set_key() call does - not via monkeypatch.setenv / os.environ.
+    env_path.write_text('PLAID_ACCESS_TOKEN_CHASE="token-from-env-file"\n')
+
+    with patch("hungryhungry.sync_plaid.plaid_client") as mock_client_module:
+        mock_client_module.get_client.return_value = object()
+        mock_client_module.get_accounts.return_value = []
+        mock_client_module.sync_transactions.return_value = {
+            "added": [], "modified": [], "removed": [],
+            "next_cursor": "cursor-1", "has_more": False,
+        }
+        summary = sync_plaid.run_sync()
+
+    assert summary.items_synced == 1
+    assert summary.errors == []
+    assert os.environ["PLAID_ACCESS_TOKEN_CHASE"] == "token-from-env-file"
 
 
 def test_map_account_type_distinguishes_depository_subtypes():

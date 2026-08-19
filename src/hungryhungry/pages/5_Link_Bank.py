@@ -29,11 +29,11 @@ st.write(
 
 col1, col2 = st.columns(2)
 with col1:
-    if st.button("Add a Bank Account", use_container_width=True):
+    if st.button("Add a Bank Account", width="stretch"):
         ipc.request_open_link("bank")
         st.success("Opening a window for Plaid Link...")
 with col2:
-    if st.button("Add an Investment Account", use_container_width=True):
+    if st.button("Add an Investment Account", width="stretch"):
         ipc.request_open_link("brokerage")
         st.success("Opening a window for Plaid Link...")
 
