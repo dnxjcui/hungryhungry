@@ -1,0 +1,93 @@
+"""Wrapper over Ollama's OpenAI-compatible endpoint, plus a guaranteed unload.
+
+Categorization/parsing calls go through the standard OpenAI-compatible
+endpoint (openai.OpenAI pointed at OLLAMA_BASE_URL). Passthrough of Ollama's
+non-standard `keep_alive` field via that endpoint's `extra_body` is not
+guaranteed across Ollama versions, so unload_model() makes one final, separate
+call to Ollama's *native* /api/chat with "keep_alive": 0 - this is what
+process_llm.py calls once at the very end of the whole nightly batch, not
+after every step. See docs/setup_ollama.md for the version caveat.
+"""
+
+from __future__ import annotations
+
+import json
+
+import requests
+from openai import OpenAI
+
+from hungryhungry import config
+from hungryhungry.logging_setup import get_logger
+
+logger = get_logger(__name__)
+
+_OLLAMA_NATIVE_BASE_URL = config.OLLAMA_BASE_URL.removesuffix("/v1")
+
+
+class LLMJSONError(Exception):
+    """Raised when the model didn't return valid JSON after a retry."""
+
+
+def _client() -> OpenAI:
+    # Ollama ignores the API key but the OpenAI SDK requires a non-empty string.
+    return OpenAI(base_url=config.OLLAMA_BASE_URL, api_key="ollama")
+
+
+def chat_json(system_prompt: str, user_prompt: str, model: str | None = None) -> dict:
+    """Calls the model with a system prompt demanding strict JSON output.
+
+    Retries once with a stronger instruction if the first response doesn't
+    parse as JSON. Raises LLMJSONError if the retry also fails.
+    """
+    model = model or config.OLLAMA_MODEL
+    client = _client()
+
+    messages = [
+        {"role": "system", "content": system_prompt},
+        {"role": "user", "content": user_prompt},
+    ]
+
+    response = client.chat.completions.create(model=model, messages=messages)
+    content = response.choices[0].message.content
+
+    try:
+        return json.loads(content)
+    except json.JSONDecodeError:
+        logger.warning("Model returned non-JSON, retrying once with a stricter prompt")
+
+    messages.append({"role": "assistant", "content": content})
+    messages.append(
+        {
+            "role": "user",
+            "content": "That was not valid JSON. Return ONLY a single valid JSON object, "
+            "with no markdown formatting, no code fences, and no explanation.",
+        }
+    )
+    retry_response = client.chat.completions.create(model=model, messages=messages)
+    retry_content = retry_response.choices[0].message.content
+
+    try:
+        return json.loads(retry_content)
+    except json.JSONDecodeError as exc:
+        raise LLMJSONError(
+            f"Model did not return valid JSON after retry: {retry_content!r}"
+        ) from exc
+
+
+def unload_model(model: str | None = None) -> None:
+    """Forces Ollama to drop the model from RAM/VRAM immediately.
+
+    Uses the native /api/chat endpoint with keep_alive=0, since that field's
+    passthrough via the OpenAI-compatible endpoint isn't guaranteed. Call this
+    once, after all LLM-using steps in the nightly batch are done.
+    """
+    model = model or config.OLLAMA_MODEL
+    try:
+        requests.post(
+            f"{_OLLAMA_NATIVE_BASE_URL}/api/chat",
+            json={"model": model, "messages": [], "keep_alive": 0},
+            timeout=30,
+        )
+        logger.info(f"Requested unload of {model} from Ollama")
+    except requests.RequestException as exc:
+        logger.warning(f"Failed to request model unload (non-fatal): {exc}")

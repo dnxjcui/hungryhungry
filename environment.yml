@@ -18,6 +18,7 @@ dependencies:
   - uvicorn
   - python-dotenv
   - openai
+  - requests
   - pytest
   - pip
   - pip:
