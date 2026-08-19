@@ -88,3 +88,39 @@ Institution name is also no longer typed by the user at all - it's read
 back from Plaid Link's own `onSuccess` metadata after they pick a real
 institution in Plaid's own search UI, removing a field that was pure
 friction (Plaid already provides a better version of it).
+
+## 2026-08-19 — Duplicate institution links, and a real incident
+
+Retrying the Link flow after seeing the earlier 500 error (entirely
+reasonable - the user had no way to know it had partially succeeded)
+created a second Plaid Item for Bank of America sharing the same `.env`
+var name as the first, doubling every synced balance and transaction.
+Fixed by having `exchange_public_token` detect an existing active link for
+the same institution and replace it via `institutions.unlink_institution()`
+before inserting the new row.
+
+**Incident while cleaning up the pre-existing duplicate**: asked for and
+got confirmation to deactivate the stale row locally
+(`unlink_institution(1, revoke=False)`), described in prose but not shown
+as exact code. `unlink_institution()` at the time unconditionally cleared
+the `.env` token for the row being unlinked - which broke the *other*,
+still-active row, since both duplicate rows shared one env var name by
+construction. The live Bank of America connection stopped working as a
+result. The stale row's original access token had already been
+irreversibly overwritten by the second link (before any of this session's
+fixes existed), so it can no longer be revoked via Plaid's API at all -
+`/item/remove` requires that specific Item's own token, and there is no
+recovery path for a lost one. Per explicit user direction, no further
+automated changes were made to the live token/database over this.
+
+Fixes: `unlink_institution()` now only clears the `.env` token if no
+*other* active `plaid_items` row still depends on it (tested explicitly -
+see `tests/test_institutions.py`). Added a "Open Plaid Portal"
+(https://my.plaid.com/, confirmed via web search to be Plaid's real
+consumer portal) button so the user has a robust way to revoke any
+connection directly through Plaid, independent of this app's local
+correctness. **Process change, added to CLAUDE.md rule 2**: any script
+touching real `.env`/database/Plaid-write state must show the exact
+code and get confirmation on that specific action - describing intent and
+getting a "yes" is not sufficient, since a bug in the described action can
+still cause damage the user didn't approve.

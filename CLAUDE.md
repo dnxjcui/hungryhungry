@@ -30,6 +30,21 @@ These apply to every session working in this repo, not just the initial build.
    upload folder. When in doubt, prefer a reversible action (rename, move aside,
    stash) and ask.
 
+   **This extends to real linked-account state, not just files.** `.env`
+   access tokens and `plaid_items`/`accounts` rows represent live,
+   irreplaceable third-party credentials — a wrong write can silently break
+   a working connection with no way to undo it (confirmed the hard way: an
+   `unlink_institution()` call clobbered a *different*, still-active row's
+   `.env` token because both shared one env var name — see
+   `docs/decisions.md`). Before running ANY script that touches `.env`, the
+   real database, or calls a Plaid write endpoint (`exchange_public_token`,
+   `/item/remove`, etc.) against the user's actual linked data: show the
+   **exact** code/command about to run and get explicit confirmation on
+   that specific action — describing the intent and getting a "yes" is not
+   enough, since a bug in the intended action can still cause unintended
+   damage. Prefer read-only inspection first (query and print, don't
+   mutate) so the user can see the actual state before anything changes.
+
 3. **Commit liberally.** Use git often — after each meaningful working increment,
    not just at the end of a session. Clear, specific commit messages. Never
    `--amend` published commits, never force-push without being asked.
