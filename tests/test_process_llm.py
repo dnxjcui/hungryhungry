@@ -8,6 +8,21 @@ from hungryhungry.llm_client import LLMJSONError
 
 
 @pytest.fixture
+def db_with_receipt(tmp_path, monkeypatch):
+    monkeypatch.setattr(config, "DB_PATH", tmp_path / "test.db")
+    db_setup.init_db(config.DB_PATH)
+
+    with db_setup.get_connection() as conn:
+        conn.execute(
+            "INSERT INTO receipts (image_path, date) VALUES (?, ?)",
+            (str(tmp_path / "receipt1.jpg"), "2026-08-15"),
+        )
+        conn.commit()
+
+    return tmp_path
+
+
+@pytest.fixture
 def db_with_uncategorized_transactions(tmp_path, monkeypatch):
     monkeypatch.setattr(config, "DB_PATH", tmp_path / "test.db")
     db_setup.init_db(config.DB_PATH)
@@ -85,3 +100,130 @@ def test_run_batch_calls_unload_model_even_after_categorization_error(
         process_llm.run_batch()
 
     mock_unload.assert_called_once()
+
+
+def test_ocr_receipts_updates_ocr_fields(db_with_receipt, tmp_path):
+    (tmp_path / "receipt1.jpg").write_bytes(b"fake")
+    fake_ocr_result = {
+        "ocr_text_pass1": "pass1 text",
+        "ocr_text_pass2": "pass2 text",
+        "ocr_pass1_method": "grayscale",
+        "ocr_pass2_method": "denoised_adaptive_threshold",
+    }
+    with patch("hungryhungry.process_llm.ocr.run_ocr", return_value=fake_ocr_result):
+        with db_setup.get_connection() as conn:
+            processed, errors = process_llm.ocr_receipts(conn)
+
+    assert processed == 1
+    assert errors == []
+    with db_setup.get_connection() as conn:
+        row = conn.execute("SELECT * FROM receipts").fetchone()
+    assert row["ocr_text_pass1"] == "pass1 text"
+    assert row["ocr_completed_at"] is not None
+
+
+def test_ocr_receipts_records_error_and_continues(db_with_receipt):
+    with patch("hungryhungry.process_llm.ocr.run_ocr", side_effect=Exception("bad file")):
+        with db_setup.get_connection() as conn:
+            processed, errors = process_llm.ocr_receipts(conn)
+
+    assert processed == 0
+    assert len(errors) == 1
+
+
+def test_align_items_by_order_when_counts_match():
+    items1 = [{"name": "Milk", "price": 3.49}, {"name": "Bread", "price": 2.5}]
+    items2 = [{"name": "Milk", "price": 3.49}, {"name": "Bread", "price": 2.5}]
+
+    aligned = process_llm._align_items(items1, items2)
+
+    assert aligned == [(items1[0], items2[0]), (items1[1], items2[1])]
+
+
+def test_align_items_falls_back_to_fuzzy_match_on_count_mismatch():
+    items1 = [{"name": "Bananas", "price": 1.99}]
+    items2 = [{"name": "Bananaz", "price": 1.99}, {"name": "Milk", "price": 3.49}]
+
+    aligned = process_llm._align_items(items1, items2)
+
+    assert (items1[0], items2[0]) in aligned
+    assert (None, items2[1]) in aligned
+
+
+def test_resolve_item_agreeing_prices_auto_verifies():
+    item1 = {"name": "Milk", "price": 3.49, "quantity": 1}
+    item2 = {"name": "Milk", "price": 3.49, "quantity": 1}
+
+    resolved = process_llm._resolve_item(item1, item2)
+
+    assert resolved["has_discrepancy"] is False
+    assert resolved["verification_status"] == "auto_verified"
+    assert resolved["include_in_totals"] is True
+    assert resolved["price_final"] == 3.49
+
+
+def test_resolve_item_disagreeing_prices_needs_review_and_excluded():
+    item1 = {"name": "Milk", "price": 3.49, "quantity": 1}
+    item2 = {"name": "Milk", "price": 3.40, "quantity": 1}
+
+    resolved = process_llm._resolve_item(item1, item2)
+
+    assert resolved["has_discrepancy"] is True
+    assert resolved["verification_status"] == "needs_review"
+    assert resolved["include_in_totals"] is False
+    assert resolved["price_final"] is None
+
+
+def test_resolve_item_missing_from_one_pass_needs_review():
+    item1 = {"name": "Milk", "price": 3.49, "quantity": 1}
+
+    resolved = process_llm._resolve_item(item1, None)
+
+    assert resolved["has_discrepancy"] is True
+    assert resolved["include_in_totals"] is False
+
+
+def test_parse_receipts_inserts_verified_and_flagged_items(db_with_receipt):
+    fake_response = {
+        "merchant_name": "Trader Joe's",
+        "total": 5.48,
+        "items_pass1": [
+            {"name": "Bananas", "price": 1.99, "quantity": 1},
+            {"name": "Milk", "price": 3.49, "quantity": 1},
+        ],
+        "items_pass2": [
+            {"name": "Bananas", "price": 1.99, "quantity": 1},
+            {"name": "Milk", "price": 3.40, "quantity": 1},  # disagrees
+        ],
+    }
+    with db_setup.get_connection() as conn:
+        conn.execute(
+            "UPDATE receipts SET ocr_text_pass1='x', ocr_text_pass2='y', "
+            "ocr_completed_at=CURRENT_TIMESTAMP"
+        )
+        conn.commit()
+
+    with patch("hungryhungry.process_llm.llm_client.chat_json", return_value=fake_response):
+        with db_setup.get_connection() as conn:
+            processed, errors = process_llm.parse_receipts(conn)
+
+    assert processed == 1
+    assert errors == []
+
+    with db_setup.get_connection() as conn:
+        receipt = conn.execute("SELECT * FROM receipts").fetchone()
+        items = conn.execute(
+            "SELECT * FROM receipt_items ORDER BY sort_order"
+        ).fetchall()
+
+    assert receipt["llm_processed"] == 1
+    assert receipt["has_discrepancy"] == 1
+    assert receipt["needs_review"] == 1
+    assert receipt["llm_merchant_name"] == "Trader Joe's"
+
+    assert len(items) == 2
+    assert items[0]["item_name"] == "Bananas"
+    assert items[0]["include_in_totals"] == 1
+    assert items[1]["item_name"] == "Milk"
+    assert items[1]["include_in_totals"] == 0
+    assert items[1]["has_discrepancy"] == 1
