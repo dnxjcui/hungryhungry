@@ -20,7 +20,7 @@ import json
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from hungryhungry import config, llm_client, matching, ocr
+from hungryhungry import categories, config, llm_client, matching, ocr
 from hungryhungry.db import db_setup
 from hungryhungry.llm_client import LLMJSONError
 from hungryhungry.logging_setup import get_logger
@@ -29,18 +29,47 @@ logger = get_logger(__name__)
 
 BATCH_SIZE = 20
 
-CATEGORIZATION_SYSTEM_PROMPT = """You are a personal finance transaction categorizer.
+
+def _build_categorization_prompt() -> str:
+    """Rebuilt on every call (not a module-level constant) so a category the
+    user just added via the Categorization page's "Add Category" widget is
+    immediately available on the next categorization run, no restart."""
+    category_list = ", ".join(f'"{c}"' for c in categories.get_all_category_names())
+    return f"""You are a personal finance transaction categorizer.
 You will be given a JSON array of bank transactions, each with an id, a raw
-merchant name, an amount, and a date. For each transaction, determine:
-- category: one of "Groceries", "Dining", "Transportation", "Utilities",
-  "Entertainment", "Shopping", "Health", "Housing", "Income", "Subscriptions",
-  "Other"
+merchant name, an amount, and a date.
+
+IMPORTANT - amount sign convention: a POSITIVE amount is money leaving the
+account (an expense/purchase) - it is NEVER "Income", regardless of what the
+merchant name sounds like (e.g. a tuition "ePay" or a bill payment is an
+expense, not income, even though "pay" appears in the name). A NEGATIVE
+amount is money coming into the account (a deposit, refund, or paycheck) -
+use "Income" only for these.
+
+For each transaction, determine:
+- category: one of {category_list}
 - normalized_merchant: a clean, human-readable merchant name (e.g.
   "SQ *TRADER JOES #123" -> "Trader Joe's")
 
 Respond with ONLY a JSON object of this exact shape, no markdown, no
 explanation:
-{"results": [{"id": <int>, "category": "<string>", "normalized_merchant": "<string>"}, ...]}
+{{"results": [{{"id": <int>, "category": "<string>", "normalized_merchant": "<string>"}}, ...]}}
+"""
+
+
+SUGGEST_CATEGORIES_SYSTEM_PROMPT = """You will be given a JSON array of real
+bank transaction merchant names and their current categories, from a
+personal finance app. The current category list is limited and some
+transactions may not fit well.
+
+Suggest up to 5 NEW category names that would meaningfully improve
+organization for THIS person's actual spending patterns, based on merchants
+that seem miscategorized or awkwardly grouped. Do not suggest a category
+that is a synonym of an existing one, and do not suggest more than 5.
+
+Respond with ONLY a JSON object of this exact shape, no markdown, no
+explanation:
+{"suggestions": ["<string>", ...]}
 """
 
 RECEIPT_PARSE_SYSTEM_PROMPT = """You will be given two independent OCR text
@@ -83,9 +112,19 @@ def _fetch_uncategorized_batch(conn, limit: int) -> list[dict]:
     return [dict(row) for row in rows]
 
 
-def categorize_transactions(conn) -> tuple[int, list[str]]:
+def categorize_transactions(conn, progress_callback=None) -> tuple[int, list[str]]:
+    """progress_callback(processed: int, total: int, batch_results: list[dict]),
+    called after each batch commits - batch_results is
+    [{"raw_name": ..., "category": ..., "normalized_merchant": ...}, ...]
+    for just that batch, so the UI can show a live feed of what was just
+    categorized, not just a bare percentage (see app.py's Categorize Now
+    button)."""
     updated = 0
     errors: list[str] = []
+    total = conn.execute(
+        "SELECT COUNT(*) AS c FROM active_transactions WHERE llm_category IS NULL"
+    ).fetchone()["c"]
+    system_prompt = _build_categorization_prompt()
 
     while True:
         batch = _fetch_uncategorized_batch(conn, BATCH_SIZE)
@@ -94,7 +133,7 @@ def categorize_transactions(conn) -> tuple[int, list[str]]:
 
         user_prompt = json.dumps(batch)
         try:
-            response = llm_client.chat_json(CATEGORIZATION_SYSTEM_PROMPT, user_prompt)
+            response = llm_client.chat_json(system_prompt, user_prompt)
         except LLMJSONError as exc:
             msg = f"Categorization batch failed, stopping: {exc}"
             logger.error(msg)
@@ -104,24 +143,66 @@ def categorize_transactions(conn) -> tuple[int, list[str]]:
         results = response.get("results", [])
         results_by_id = {r["id"]: r for r in results if "id" in r}
 
+        batch_results = []
         for txn in batch:
             result = results_by_id.get(txn["id"])
             if result is None:
                 errors.append(f"No result returned for transaction id={txn['id']}")
                 continue
+            category = result.get("category", "Other")
+            normalized = result.get("normalized_merchant")
             conn.execute(
                 "UPDATE transactions SET llm_category=?, llm_normalized_merchant=?, "
                 "llm_processed_at=CURRENT_TIMESTAMP, updated_at=CURRENT_TIMESTAMP "
                 "WHERE id=?",
-                (result.get("category", "Other"), result.get("normalized_merchant"), txn["id"]),
+                (category, normalized, txn["id"]),
             )
             updated += 1
+            batch_results.append(
+                {"raw_name": txn["raw_name"], "category": category, "normalized_merchant": normalized}
+            )
         conn.commit()
+
+        if progress_callback is not None:
+            progress_callback(updated, total, batch_results)
 
         if len(batch) < BATCH_SIZE:
             break  # last page
 
     return updated, errors
+
+
+def suggest_categories(sample_size: int = 60) -> list[str]:
+    """Samples recent categorized merchants and asks the LLM to propose new
+    category names beyond the current list - purely advisory, returns
+    suggestions for the Categorization page to show as "add?" buttons.
+    Doesn't touch the model's keep_alive lifecycle itself since it's meant
+    to be called standalone (e.g. from a UI button), not as part of the
+    nightly batch - callers should treat this like any other on-demand LLM
+    call and expect a brief model load."""
+    with db_setup.get_connection() as conn:
+        rows = conn.execute(
+            "SELECT DISTINCT llm_normalized_merchant AS merchant, llm_category AS category "
+            "FROM active_transactions WHERE llm_normalized_merchant IS NOT NULL "
+            "ORDER BY updated_at DESC LIMIT ?",
+            (sample_size,),
+        ).fetchall()
+
+    if not rows:
+        return []
+
+    sample = [dict(r) for r in rows]
+    existing = categories.get_all_category_names()
+    user_prompt = json.dumps({"current_categories": existing, "transactions": sample})
+
+    try:
+        response = llm_client.chat_json(SUGGEST_CATEGORIES_SYSTEM_PROMPT, user_prompt)
+    except LLMJSONError:
+        logger.exception("Category suggestion failed")
+        return []
+
+    suggestions = [s for s in response.get("suggestions", []) if s not in existing]
+    return suggestions[:5]
 
 
 def ocr_receipts(conn) -> tuple[int, list[str]]:
@@ -302,13 +383,15 @@ def parse_receipts(conn) -> tuple[int, list[str]]:
     return processed, errors
 
 
-def run_batch() -> LLMBatchSummary:
+def run_batch(progress_callback=None) -> LLMBatchSummary:
+    """progress_callback(processed: int, total: int) - forwarded to
+    categorize_transactions(); see app.py's Categorize Now button."""
     summary = LLMBatchSummary()
     started_at = dt.datetime.now().isoformat()
 
     with db_setup.get_connection() as conn:
         try:
-            updated, errors = categorize_transactions(conn)
+            updated, errors = categorize_transactions(conn, progress_callback=progress_callback)
             summary.transactions_categorized = updated
             summary.errors.extend(errors)
         except Exception as exc:  # noqa: BLE001 - log and still run remaining steps + unload

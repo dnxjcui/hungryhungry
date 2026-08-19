@@ -33,8 +33,24 @@ with col1:
             )
 with col2:
     if st.button("Categorize Now", width="stretch"):
-        with st.spinner("Running the LLM batch (categorize, OCR, parse, match)..."):
-            summary = run_batch()
+        progress_bar = st.progress(0.0, text="Starting...")
+        feed_container = st.container(height=220, border=True)
+        feed_lines: list[str] = []
+
+        def _on_progress(done: int, total: int, batch: list[dict]) -> None:
+            progress_bar.progress(
+                done / total if total else 1.0, text=f"Categorized {done}/{total} transactions"
+            )
+            for item in reversed(batch):  # most recent first
+                feed_lines.insert(
+                    0, f"**{item['category']}** - {item['normalized_merchant'] or item['raw_name']}"
+                )
+            feed_container.markdown("  \n".join(feed_lines[:50]))
+
+        with st.spinner("Running the LLM batch (OCR, parse, match still run without a live feed)..."):
+            summary = run_batch(progress_callback=_on_progress)
+        progress_bar.empty()
+
         if summary.errors:
             st.warning(f"Ran with {len(summary.errors)} issue(s): {'; '.join(summary.errors)}")
         else:

@@ -6,6 +6,18 @@ CREATE TABLE IF NOT EXISTS schema_version (
     version INTEGER NOT NULL
 );
 
+-- User-added categories, on top of the built-in fixed list in process_llm.py
+-- (BUILTIN_CATEGORIES) - both are offered to the LLM when categorizing.
+-- Deleting a row here only removes it from future categorization choices;
+-- transactions already carrying that category string keep it (llm_category
+-- is a free-text column, not a foreign key), consistent with never deleting
+-- historical data.
+CREATE TABLE IF NOT EXISTS custom_categories (
+    id INTEGER PRIMARY KEY,
+    name TEXT NOT NULL UNIQUE,
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
 CREATE TABLE IF NOT EXISTS plaid_items (
     id INTEGER PRIMARY KEY,
     item_id TEXT NOT NULL UNIQUE,

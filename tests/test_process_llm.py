@@ -227,3 +227,66 @@ def test_parse_receipts_inserts_verified_and_flagged_items(db_with_receipt):
     assert items[1]["item_name"] == "Milk"
     assert items[1]["include_in_totals"] == 0
     assert items[1]["has_discrepancy"] == 1
+
+
+def test_categorize_transactions_calls_progress_callback_with_total(
+    db_with_uncategorized_transactions,
+):
+    fake_response = {
+        "results": [
+            {"id": 1, "category": "Groceries", "normalized_merchant": "Merchant 0"},
+            {"id": 2, "category": "Dining", "normalized_merchant": "Merchant 1"},
+            {"id": 3, "category": "Other", "normalized_merchant": "Merchant 2"},
+        ]
+    }
+    calls = []
+    with patch("hungryhungry.process_llm.llm_client.chat_json", return_value=fake_response):
+        with db_setup.get_connection() as conn:
+            process_llm.categorize_transactions(
+                conn,
+                progress_callback=lambda done, total, batch: calls.append((done, total, batch)),
+            )
+
+    assert len(calls) == 1  # one batch
+    done, total, batch = calls[0]
+    assert (done, total) == (3, 3)  # all 3 pending at start, all done
+    assert {b["category"] for b in batch} == {"Groceries", "Dining", "Other"}
+
+
+def test_categorize_transactions_uses_custom_categories_in_prompt(
+    db_with_uncategorized_transactions,
+):
+    from hungryhungry import categories
+
+    categories.add_custom_category("Food")
+    fake_response = {"results": [{"id": i, "category": "Food", "normalized_merchant": "x"} for i in (1, 2, 3)]}
+
+    with patch(
+        "hungryhungry.process_llm.llm_client.chat_json", return_value=fake_response
+    ) as mock_chat_json:
+        with db_setup.get_connection() as conn:
+            process_llm.categorize_transactions(conn)
+
+    system_prompt = mock_chat_json.call_args[0][0]
+    assert '"Food"' in system_prompt
+
+
+def test_suggest_categories_returns_llm_suggestions_excluding_existing(db_with_uncategorized_transactions):
+    with db_setup.get_connection() as conn:
+        conn.execute(
+            "UPDATE transactions SET llm_normalized_merchant = 'Merchant 0', llm_category = 'Other'"
+        )
+        conn.commit()
+
+    fake_response = {"suggestions": ["Pets", "Groceries", "Travel"]}  # Groceries already exists
+    with patch("hungryhungry.process_llm.llm_client.chat_json", return_value=fake_response):
+        suggestions = process_llm.suggest_categories()
+
+    assert suggestions == ["Pets", "Travel"]
+
+
+def test_suggest_categories_returns_empty_with_no_categorized_transactions(tmp_path, monkeypatch):
+    monkeypatch.setattr(config, "DB_PATH", tmp_path / "empty.db")
+    db_setup.init_db(config.DB_PATH)
+
+    assert process_llm.suggest_categories() == []
