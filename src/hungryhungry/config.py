@@ -10,6 +10,7 @@ import datetime as dt
 import os
 import re
 import shutil
+import uuid
 from pathlib import Path
 
 from dotenv import load_dotenv
@@ -30,8 +31,13 @@ def backup_env_file() -> Path | None:
     exist yet (nothing to back up)."""
     if not ENV_PATH.exists():
         return None
+    # Suffixed with a short random token, not just a microsecond timestamp -
+    # Windows' clock resolution can be coarser than true microseconds, so
+    # two calls in quick succession can otherwise produce the identical
+    # filename and silently overwrite one backup with another (caught by
+    # this module's own tests running back-to-back).
     timestamp = dt.datetime.now().strftime("%Y%m%d_%H%M%S_%f")
-    backup_path = ENV_PATH.with_name(f".env.backup.{timestamp}")
+    backup_path = ENV_PATH.with_name(f".env.backup.{timestamp}_{uuid.uuid4().hex[:8]}")
     shutil.copy2(ENV_PATH, backup_path)
     return backup_path
 

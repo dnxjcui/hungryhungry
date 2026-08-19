@@ -1,11 +1,15 @@
 """Nightly LLM batch orchestration.
 
 Steps, in order: categorize transactions -> OCR un-OCR'd receipts -> parse
-OCR'd-but-unparsed receipts into items (with discrepancy detection) -> [Phase
-5: match receipts to transactions] -> unload the model.
+OCR'd-but-unparsed receipts into items (with discrepancy detection) -> match
+receipts to transactions (matching.py) -> unload the model.
 `llm_client.unload_model()` is deliberately called only once, at the very
 end of everything that uses the model, per the "never stay loaded" design
 goal - so new steps must be inserted before that final call, not after.
+
+Also callable on demand (not just from the nightly wake window) via the
+"Categorize Now" button on the Overview page - run_batch() is the same
+function either way.
 """
 
 from __future__ import annotations
@@ -16,7 +20,7 @@ import json
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from hungryhungry import config, llm_client, ocr
+from hungryhungry import config, llm_client, matching, ocr
 from hungryhungry.db import db_setup
 from hungryhungry.llm_client import LLMJSONError
 from hungryhungry.logging_setup import get_logger
@@ -62,6 +66,8 @@ class LLMBatchSummary:
     transactions_categorized: int = 0
     receipts_ocrd: int = 0
     receipts_parsed: int = 0
+    receipts_matched: int = 0
+    receipts_ambiguous: int = 0
     errors: list[str] = field(default_factory=list)
 
     def to_json(self) -> str:
@@ -325,7 +331,13 @@ def run_batch() -> LLMBatchSummary:
             logger.exception("Unexpected error during receipt parsing")
             summary.errors.append(str(exc))
 
-        # TODO (Phase 5): run matching.py here, before unload_model().
+        try:
+            match_counts = matching.match_all_pending(conn)
+            summary.receipts_matched = match_counts["matched"]
+            summary.receipts_ambiguous = match_counts["ambiguous"]
+        except Exception as exc:  # noqa: BLE001
+            logger.exception("Unexpected error during receipt matching")
+            summary.errors.append(str(exc))
 
         llm_client.unload_model()
 
