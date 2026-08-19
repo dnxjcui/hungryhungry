@@ -70,6 +70,22 @@ def test_account_type_check_constraint(tmp_path: Path) -> None:
     assert raised
 
 
+def test_backup_db_file_copies_current_contents(tmp_path: Path) -> None:
+    db_path = tmp_path / "test.db"
+    db_setup.init_db(db_path)
+
+    backup_path = db_setup.backup_db_file(db_path)
+
+    assert backup_path is not None
+    assert backup_path.exists()
+    assert backup_path.read_bytes() == db_path.read_bytes()
+    assert backup_path != db_path
+
+
+def test_backup_db_file_returns_none_when_no_db_exists(tmp_path: Path) -> None:
+    assert db_setup.backup_db_file(tmp_path / "does_not_exist.db") is None
+
+
 def test_backfill_reclassifies_investment_only_items_as_brokerage(tmp_path: Path) -> None:
     """Real bug this fixes: an item linked before the kind column existed
     defaults to 'bank', but if it's actually investments-only (e.g.

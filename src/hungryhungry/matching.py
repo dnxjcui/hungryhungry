@@ -49,7 +49,7 @@ def _scored_candidates(conn, receipt: dict) -> list[tuple[float, dict]]:
         return []
 
     rows = conn.execute(
-        "SELECT * FROM transactions WHERE matched_receipt_id IS NULL AND is_removed = 0 "
+        "SELECT * FROM active_transactions WHERE matched_receipt_id IS NULL "
         "AND date BETWEEN date(?, ?) AND date(?, ?)",
         (
             receipt["date"],

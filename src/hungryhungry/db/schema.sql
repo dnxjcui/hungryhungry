@@ -82,6 +82,12 @@ CREATE TABLE IF NOT EXISTS transactions (
     amount REAL NOT NULL,
     currency TEXT NOT NULL DEFAULT 'USD',
     plaid_category TEXT,
+    -- Plaid's personal_finance_category.detailed (e.g.
+    -- LOAN_PAYMENTS_CREDIT_CARD_PAYMENT vs LOAN_PAYMENTS_MORTGAGE_PAYMENT) -
+    -- plaid_category alone (.primary) can't tell a credit card payment
+    -- apart from a mortgage payment, and conflating them either hides real
+    -- spend or double-counts money already counted on the card itself.
+    plaid_category_detailed TEXT,
     llm_category TEXT,
     llm_normalized_merchant TEXT,
     llm_processed_at TIMESTAMP,
@@ -91,6 +97,25 @@ CREATE TABLE IF NOT EXISTS transactions (
     created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMP
 );
+
+-- The single source of truth for "transactions that should count" -
+-- excludes rows tied to a deactivated (duplicate/unlinked) account, which
+-- earlier code forgot to do consistently and double- or triple-counted
+-- real spend as a result (see docs/decisions.md). Every SELECT-side
+-- consumer should read through this view, not the raw table, so this
+-- filter can never be silently skipped again; writes still target
+-- `transactions` directly.
+--
+-- Dropped and recreated (not CREATE VIEW IF NOT EXISTS) so a future edit to
+-- this definition always takes effect on the next init_db() call rather
+-- than silently freezing at whatever was first created - cheap, and this
+-- runs on every connection anyway (see db_setup.get_connection()).
+DROP VIEW IF EXISTS active_transactions;
+CREATE VIEW active_transactions AS
+SELECT t.*
+FROM transactions t
+JOIN accounts a ON a.id = t.account_id
+WHERE a.is_active = 1 AND t.is_removed = 0;
 
 CREATE INDEX IF NOT EXISTS idx_transactions_date ON transactions(date);
 CREATE INDEX IF NOT EXISTS idx_transactions_needs_categorization

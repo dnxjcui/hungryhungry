@@ -7,7 +7,10 @@ busy_timeout) and row_factory stay consistent everywhere.
 
 from __future__ import annotations
 
+import datetime as dt
+import shutil
 import sqlite3
+import uuid
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Iterator
@@ -15,7 +18,7 @@ from typing import Iterator
 from hungryhungry import config
 
 SCHEMA_PATH = Path(__file__).resolve().parent / "schema.sql"
-CURRENT_SCHEMA_VERSION = 3
+CURRENT_SCHEMA_VERSION = 4
 
 # Columns added after a table's initial CREATE TABLE IF NOT EXISTS shipped -
 # that statement is a no-op against an already-existing table, so a column
@@ -26,6 +29,9 @@ _ADDED_COLUMNS: dict[str, list[tuple[str, str]]] = {
     "plaid_items": [
         ("is_active", "BOOLEAN NOT NULL DEFAULT 1"),
         ("kind", "TEXT NOT NULL DEFAULT 'bank'"),
+    ],
+    "transactions": [
+        ("plaid_category_detailed", "TEXT"),
     ],
 }
 
@@ -54,6 +60,25 @@ def _backfill_brokerage_kind(conn: sqlite3.Connection) -> None:
         "  HAVING COUNT(*) = SUM(CASE WHEN a.type = 'investment' THEN 1 ELSE 0 END)"
         ")"
     )
+
+
+def backup_db_file(db_path: Path | None = None) -> Path | None:
+    """Copies finance.db (+ its WAL/SHM sidecar files, if present) to a
+    timestamped backup before a risky/bulk write - same pattern as
+    config.backup_env_file(), extended to the database after a cursor-reset
+    re-sync (see docs/decisions.md). Returns the backup path, or None if the
+    db doesn't exist yet."""
+    db_path = db_path or config.DB_PATH
+    if not db_path.exists():
+        return None
+    timestamp = dt.datetime.now().strftime("%Y%m%d_%H%M%S_%f")
+    backup_path = db_path.with_name(f"{db_path.name}.backup.{timestamp}_{uuid.uuid4().hex[:8]}")
+    shutil.copy2(db_path, backup_path)
+    for sidecar_suffix in ("-wal", "-shm"):
+        sidecar = db_path.with_name(db_path.name + sidecar_suffix)
+        if sidecar.exists():
+            shutil.copy2(sidecar, backup_path.with_name(backup_path.name + sidecar_suffix))
+    return backup_path
 
 
 def init_db(db_path: Path | None = None) -> None:

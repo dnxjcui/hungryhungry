@@ -11,6 +11,18 @@ exactly once. The rule in practice:
   never an additional dollar amount of its own.
 - A receipt NOT matched to any transaction (e.g. a cash purchase) is the
   only case where a receipt's own items add NEW spend.
+
+All transaction queries read through the `active_transactions` view
+(schema.sql), never the raw `transactions` table - confirmed the hard way:
+querying the raw table let three duplicate copies of the same real account
+(left over from an earlier institution-relinking bug, only ever
+soft-deactivated at the account level) each contribute their own copy of
+every transaction, tripling every spend total (see docs/decisions.md).
+
+Also excludes transfers between the user's own accounts and credit card
+payments from spend - both move money without representing new spend, and a
+credit card payment specifically double-counts money already counted as
+spend on the card itself when the original purchase happened.
 """
 
 from __future__ import annotations
@@ -25,6 +37,22 @@ from hungryhungry import config
 from hungryhungry.db import db_setup
 
 UNCATEGORIZED = "Uncategorized"
+
+# Plaid's personal_finance_category taxonomy. TRANSFER_IN/OUT = moving money
+# between the user's own accounts, not spend. The credit-card-payment
+# *detailed* subtype of LOAN_PAYMENTS is excluded for the same reason (the
+# underlying purchases are already counted, on the card, when they
+# happened) - other LOAN_PAYMENTS subtypes (mortgage, car, student loan) are
+# real recurring expenses and stay counted.
+_NON_SPEND_PRIMARY_CATEGORIES = ("TRANSFER_IN", "TRANSFER_OUT")
+_NON_SPEND_DETAILED_CATEGORIES = ("LOAN_PAYMENTS_CREDIT_CARD_PAYMENT",)
+_SPEND_FILTER_SQL = (
+    "(plaid_category IS NULL OR plaid_category NOT IN ({primary})) "
+    "AND (plaid_category_detailed IS NULL OR plaid_category_detailed NOT IN ({detailed}))"
+).format(
+    primary=",".join(f"'{c}'" for c in _NON_SPEND_PRIMARY_CATEGORIES),
+    detailed=",".join(f"'{c}'" for c in _NON_SPEND_DETAILED_CATEGORIES),
+)
 
 
 def get_net_worth() -> float:
@@ -51,9 +79,9 @@ def get_daily_spend(start: dt.date, end: dt.date) -> pd.DataFrame:
     rule this implements."""
     with db_setup.get_connection() as conn:
         txn_rows = conn.execute(
-            "SELECT date, SUM(amount) AS amount FROM transactions "
-            "WHERE amount > 0 AND is_removed = 0 AND date BETWEEN ? AND ? "
-            "GROUP BY date",
+            f"SELECT date, SUM(amount) AS amount FROM active_transactions "
+            f"WHERE amount > 0 AND {_SPEND_FILTER_SQL} AND date BETWEEN ? AND ? "
+            f"GROUP BY date",
             (start.isoformat(), end.isoformat()),
         ).fetchall()
 
@@ -93,8 +121,8 @@ def get_category_breakdown(start: dt.date, end: dt.date) -> pd.DataFrame:
 
     with db_setup.get_connection() as conn:
         transactions = conn.execute(
-            "SELECT id, llm_category, amount, matched_receipt_id FROM transactions "
-            "WHERE amount > 0 AND is_removed = 0 AND date BETWEEN ? AND ?",
+            f"SELECT id, llm_category, amount, matched_receipt_id FROM active_transactions "
+            f"WHERE amount > 0 AND {_SPEND_FILTER_SQL} AND date BETWEEN ? AND ?",
             (start.isoformat(), end.isoformat()),
         ).fetchall()
 

@@ -76,8 +76,8 @@ class LLMBatchSummary:
 
 def _fetch_uncategorized_batch(conn, limit: int) -> list[dict]:
     rows = conn.execute(
-        "SELECT id, raw_name, amount, date FROM transactions "
-        "WHERE llm_category IS NULL AND is_removed = 0 LIMIT ?",
+        "SELECT id, raw_name, amount, date FROM active_transactions "
+        "WHERE llm_category IS NULL LIMIT ?",
         (limit,),
     ).fetchall()
     return [dict(row) for row in rows]

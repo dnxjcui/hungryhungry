@@ -103,13 +103,17 @@ def _upsert_transactions(conn, transactions: list[dict], account_id_by_plaid_id:
         account_id = account_id_by_plaid_id.get(txn["account_id"])
         if account_id is None:
             continue  # account not in this item's account list (shouldn't happen)
+        pfc = txn.get("personal_finance_category") or {}
         conn.execute(
             "INSERT INTO transactions (plaid_transaction_id, account_id, date, "
-            "authorized_date, raw_name, amount, currency, plaid_category, pending) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) "
+            "authorized_date, raw_name, amount, currency, plaid_category, "
+            "plaid_category_detailed, pending) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
             "ON CONFLICT(plaid_transaction_id) DO UPDATE SET "
             "date=excluded.date, authorized_date=excluded.authorized_date, "
             "raw_name=excluded.raw_name, amount=excluded.amount, "
+            "plaid_category=excluded.plaid_category, "
+            "plaid_category_detailed=excluded.plaid_category_detailed, "
             "pending=excluded.pending, updated_at=CURRENT_TIMESTAMP",
             (
                 txn["transaction_id"],
@@ -119,7 +123,8 @@ def _upsert_transactions(conn, transactions: list[dict], account_id_by_plaid_id:
                 txn.get("name") or txn.get("merchant_name") or "Unknown",
                 txn["amount"],
                 txn.get("iso_currency_code") or "USD",
-                (txn.get("personal_finance_category") or {}).get("primary"),
+                pfc.get("primary"),
+                pfc.get("detailed"),
                 bool(txn.get("pending")),
             ),
         )
