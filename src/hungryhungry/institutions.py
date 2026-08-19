@@ -132,6 +132,7 @@ def unlink_institution(
         conn.commit()
 
     if other_active_users == 0:
+        config.backup_env_file()
         set_key(str(config.ENV_PATH), item["access_token_env_var"], "")
         os.environ.pop(item["access_token_env_var"], None)
     else:

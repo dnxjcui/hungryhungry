@@ -6,8 +6,10 @@ module imports values from here rather than calling os.environ directly.
 
 from __future__ import annotations
 
+import datetime as dt
 import os
 import re
+import shutil
 from pathlib import Path
 
 from dotenv import load_dotenv
@@ -16,6 +18,22 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 ENV_PATH = REPO_ROOT / ".env"
 
 load_dotenv(ENV_PATH)
+
+
+def backup_env_file() -> Path | None:
+    """Copies .env to a timestamped backup file before it's about to be
+    written to. MUST be called by every code path that writes to .env
+    (currently plaid_link_server.py's exchange_public_token and
+    institutions.unlink_institution) - added after an access token was
+    accidentally overwritten with no way to recover it (see
+    docs/decisions.md). Returns the backup path, or None if .env doesn't
+    exist yet (nothing to back up)."""
+    if not ENV_PATH.exists():
+        return None
+    timestamp = dt.datetime.now().strftime("%Y%m%d_%H%M%S_%f")
+    backup_path = ENV_PATH.with_name(f".env.backup.{timestamp}")
+    shutil.copy2(ENV_PATH, backup_path)
+    return backup_path
 
 
 def _get(name: str, default: str | None = None) -> str | None:

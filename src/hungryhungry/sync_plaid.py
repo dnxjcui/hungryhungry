@@ -163,25 +163,33 @@ def run_sync() -> SyncSummary:
                         account_id_by_plaid_id[account["account_id"]] = account_id
                         summary.accounts_upserted += 1
 
+                    # Brokerage items were only ever granted the investments
+                    # product (see plaid_link_server.py) - calling
+                    # /transactions/sync for one fails with
+                    # ADDITIONAL_CONSENT_REQUIRED, confirmed against the real
+                    # API. Balance-only tracking for investments is the
+                    # intended scope (docs/architecture.md), so skip this
+                    # entirely for them rather than erroring every sync.
                     cursor = item["cursor"]
-                    has_more = True
-                    while has_more:
-                        page = plaid_client.sync_transactions(client, access_token, cursor)
-                        summary.transactions_added += _upsert_transactions(
-                            conn, page["added"], account_id_by_plaid_id
-                        )
-                        summary.transactions_modified += _upsert_transactions(
-                            conn, page["modified"], account_id_by_plaid_id
-                        )
-                        for removed in page["removed"]:
-                            conn.execute(
-                                "UPDATE transactions SET is_removed=1, "
-                                "updated_at=CURRENT_TIMESTAMP WHERE plaid_transaction_id=?",
-                                (removed["transaction_id"],),
+                    if item["kind"] == "bank":
+                        has_more = True
+                        while has_more:
+                            page = plaid_client.sync_transactions(client, access_token, cursor)
+                            summary.transactions_added += _upsert_transactions(
+                                conn, page["added"], account_id_by_plaid_id
                             )
-                            summary.transactions_removed += 1
-                        cursor = page["next_cursor"]
-                        has_more = page["has_more"]
+                            summary.transactions_modified += _upsert_transactions(
+                                conn, page["modified"], account_id_by_plaid_id
+                            )
+                            for removed in page["removed"]:
+                                conn.execute(
+                                    "UPDATE transactions SET is_removed=1, "
+                                    "updated_at=CURRENT_TIMESTAMP WHERE plaid_transaction_id=?",
+                                    (removed["transaction_id"],),
+                                )
+                                summary.transactions_removed += 1
+                            cursor = page["next_cursor"]
+                            has_more = page["has_more"]
 
                     conn.execute(
                         "UPDATE plaid_items SET cursor=?, last_synced_at=CURRENT_TIMESTAMP "

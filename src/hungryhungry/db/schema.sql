@@ -13,6 +13,12 @@ CREATE TABLE IF NOT EXISTS plaid_items (
     access_token_env_var TEXT NOT NULL,
     cursor TEXT,
     is_active BOOLEAN NOT NULL DEFAULT 1,
+    -- Which Plaid product this item was linked with - determines what sync
+    -- can legally do for it. "bank" = transactions product (checking/
+    -- savings/credit); "brokerage" = investments product only. Calling
+    -- /transactions/sync for a brokerage-only item fails with
+    -- ADDITIONAL_CONSENT_REQUIRED, confirmed against the real API.
+    kind TEXT NOT NULL DEFAULT 'bank' CHECK (kind IN ('bank', 'brokerage')),
     last_synced_at TIMESTAMP,
     created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
 );

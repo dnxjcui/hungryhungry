@@ -15,7 +15,7 @@ from typing import Iterator
 from hungryhungry import config
 
 SCHEMA_PATH = Path(__file__).resolve().parent / "schema.sql"
-CURRENT_SCHEMA_VERSION = 2
+CURRENT_SCHEMA_VERSION = 3
 
 # Columns added after a table's initial CREATE TABLE IF NOT EXISTS shipped -
 # that statement is a no-op against an already-existing table, so a column
@@ -23,7 +23,10 @@ CURRENT_SCHEMA_VERSION = 2
 # change. Checked/applied on every init_db() call (idempotent, cheap - see
 # get_connection()) so this can never require a manual migration step.
 _ADDED_COLUMNS: dict[str, list[tuple[str, str]]] = {
-    "plaid_items": [("is_active", "BOOLEAN NOT NULL DEFAULT 1")],
+    "plaid_items": [
+        ("is_active", "BOOLEAN NOT NULL DEFAULT 1"),
+        ("kind", "TEXT NOT NULL DEFAULT 'bank'"),
+    ],
 }
 
 
@@ -35,6 +38,24 @@ def _apply_added_columns(conn: sqlite3.Connection) -> None:
                 conn.execute(f"ALTER TABLE {table} ADD COLUMN {name} {coldef}")
 
 
+def _backfill_brokerage_kind(conn: sqlite3.Connection) -> None:
+    """The kind column defaults every existing row to 'bank' (it didn't
+    exist before), which is wrong for institutions actually linked as
+    investments-only (e.g. Fidelity) - confirmed via a real sync failure:
+    calling /transactions/sync for such an item returns
+    ADDITIONAL_CONSENT_REQUIRED, since it was never granted that product.
+    Idempotent and safe to run every time: reclassifies any item whose
+    active accounts are ALL type='investment' as kind='brokerage'."""
+    conn.execute(
+        "UPDATE plaid_items SET kind = 'brokerage' WHERE kind = 'bank' AND id IN ("
+        "  SELECT a.plaid_item_id FROM accounts a "
+        "  WHERE a.is_active = 1 "
+        "  GROUP BY a.plaid_item_id "
+        "  HAVING COUNT(*) = SUM(CASE WHEN a.type = 'investment' THEN 1 ELSE 0 END)"
+        ")"
+    )
+
+
 def init_db(db_path: Path | None = None) -> None:
     """Create the database file and apply the schema if not already present."""
     db_path = db_path or config.DB_PATH
@@ -43,6 +64,7 @@ def init_db(db_path: Path | None = None) -> None:
     with sqlite3.connect(db_path) as conn:
         conn.executescript(SCHEMA_PATH.read_text())
         _apply_added_columns(conn)
+        _backfill_brokerage_kind(conn)
         row = conn.execute("SELECT version FROM schema_version").fetchone()
         if row is None:
             conn.execute(

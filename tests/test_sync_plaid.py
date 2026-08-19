@@ -168,6 +168,30 @@ def test_run_sync_picks_up_a_token_written_to_env_file_after_process_start(tmp_p
     assert os.environ["PLAID_ACCESS_TOKEN_CHASE"] == "token-from-env-file"
 
 
+def test_run_sync_skips_transactions_sync_for_brokerage_items(isolated_env):
+    """Real bug: calling /transactions/sync for a brokerage-only item (only
+    ever granted the investments product) fails with
+    ADDITIONAL_CONSENT_REQUIRED - confirmed against the real API when
+    syncing a real Fidelity connection. Brokerage items must only fetch
+    accounts/balances, never call sync_transactions at all."""
+    with db_setup.get_connection() as conn:
+        conn.execute(
+            "UPDATE plaid_items SET kind = 'brokerage' WHERE access_token_env_var = ?",
+            ("PLAID_ACCESS_TOKEN_CHASE",),
+        )
+        conn.commit()
+
+    with patch("hungryhungry.sync_plaid.plaid_client") as mock_client_module:
+        mock_client_module.get_client.return_value = object()
+        mock_client_module.get_accounts.return_value = [FAKE_ACCOUNT]
+
+        summary = sync_plaid.run_sync()
+
+    assert summary.items_synced == 1
+    assert summary.accounts_upserted == 1
+    mock_client_module.sync_transactions.assert_not_called()
+
+
 def test_map_account_type_distinguishes_depository_subtypes():
     """Confirmed via a real sync: Plaid's "depository" type alone doesn't
     distinguish checking from savings - a real BofA savings account came

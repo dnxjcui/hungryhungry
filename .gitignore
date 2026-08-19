@@ -1,5 +1,6 @@
 # Secrets
 .env
+.env.backup*
 
 # Local data (financial DB, receipt images, locks) - never committed
 data/

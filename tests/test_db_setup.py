@@ -68,3 +68,56 @@ def test_account_type_check_constraint(tmp_path: Path) -> None:
             raised = True
 
     assert raised
+
+
+def test_backfill_reclassifies_investment_only_items_as_brokerage(tmp_path: Path) -> None:
+    """Real bug this fixes: an item linked before the kind column existed
+    defaults to 'bank', but if it's actually investments-only (e.g.
+    Fidelity), syncing it calls /transactions/sync and fails with
+    ADDITIONAL_CONSENT_REQUIRED - confirmed against the real API."""
+    db_path = tmp_path / "test.db"
+    db_setup.init_db(db_path)
+
+    with db_setup.get_connection(db_path) as conn:
+        cur = conn.execute(
+            "INSERT INTO plaid_items (item_id, institution_name, access_token_env_var) "
+            "VALUES (?, ?, ?)",
+            ("item-fidelity", "Fidelity", "PLAID_ACCESS_TOKEN_FIDELITY"),
+        )
+        fidelity_id = cur.lastrowid
+        conn.execute(
+            "INSERT INTO accounts (plaid_account_id, plaid_item_id, name, type, is_active) "
+            "VALUES (?, ?, ?, ?, 1)",
+            ("acct-1", fidelity_id, "Brokerage", "investment"),
+        )
+        conn.execute(
+            "INSERT INTO accounts (plaid_account_id, plaid_item_id, name, type, is_active) "
+            "VALUES (?, ?, ?, ?, 1)",
+            ("acct-2", fidelity_id, "401k", "investment"),
+        )
+
+        cur = conn.execute(
+            "INSERT INTO plaid_items (item_id, institution_name, access_token_env_var) "
+            "VALUES (?, ?, ?)",
+            ("item-bofa", "Bank of America", "PLAID_ACCESS_TOKEN_BANK_OF_AMERICA"),
+        )
+        bofa_id = cur.lastrowid
+        conn.execute(
+            "INSERT INTO accounts (plaid_account_id, plaid_item_id, name, type, is_active) "
+            "VALUES (?, ?, ?, ?, 1)",
+            ("acct-3", bofa_id, "Checking", "checking"),
+        )
+        conn.commit()
+
+    db_setup.init_db(db_path)  # re-run to trigger the backfill against this data
+
+    with db_setup.get_connection(db_path) as conn:
+        fidelity_kind = conn.execute(
+            "SELECT kind FROM plaid_items WHERE id = ?", (fidelity_id,)
+        ).fetchone()["kind"]
+        bofa_kind = conn.execute(
+            "SELECT kind FROM plaid_items WHERE id = ?", (bofa_id,)
+        ).fetchone()["kind"]
+
+    assert fidelity_kind == "brokerage"  # all-investment accounts -> reclassified
+    assert bofa_kind == "bank"  # mixed/non-investment accounts -> left alone

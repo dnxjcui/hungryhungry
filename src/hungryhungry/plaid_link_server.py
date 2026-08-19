@@ -73,6 +73,7 @@ class CreateLinkTokenRequest(BaseModel):
 class ExchangePublicTokenRequest(BaseModel):
     public_token: str
     institution_name: str  # from Plaid Link's own onSuccess metadata
+    kind: str = "bank"  # same as the create_link_token call - determines what sync can do later
 
 
 @app.post("/create_link_token")
@@ -118,14 +119,15 @@ def exchange_public_token(req: ExchangePublicTokenRequest) -> dict:
 
     if not config.ENV_PATH.exists():
         config.ENV_PATH.touch()
+    config.backup_env_file()
     set_key(str(config.ENV_PATH), env_var, result["access_token"])
     os.environ[env_var] = result["access_token"]  # immediate in-process effect
 
     with db_setup.get_connection() as conn:
         conn.execute(
-            "INSERT INTO plaid_items (item_id, institution_name, access_token_env_var) "
-            "VALUES (?, ?, ?) ON CONFLICT(item_id) DO NOTHING",
-            (result["item_id"], req.institution_name, env_var),
+            "INSERT INTO plaid_items (item_id, institution_name, access_token_env_var, kind) "
+            "VALUES (?, ?, ?, ?) ON CONFLICT(item_id) DO NOTHING",
+            (result["item_id"], req.institution_name, env_var, req.kind),
         )
         conn.commit()
 
@@ -260,6 +262,7 @@ def link_page(kind: str = "bank") -> str:
                         body: JSON.stringify({{
                             public_token: public_token,
                             institution_name: institutionName,
+                            kind: kind,
                         }}),
                     }});
                     if (exchangeResp.ok) {{
