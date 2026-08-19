@@ -19,6 +19,24 @@ from hungryhungry.db import db_setup
 st.set_page_config(page_title="Receipts - HungryHungry", layout="wide")
 st.title("Receipts")
 
+# Rendered here (top of script) rather than inline right before st.rerun() -
+# a message shown immediately before st.rerun() is unreliable in Streamlit,
+# the rerun can cut it off before the frontend displays it (same pattern as
+# pages/5_Link_Bank.py's unlink flow).
+if "upload_result" in st.session_state:
+    saved, skipped = st.session_state.pop("upload_result")
+    for name, reason in skipped:
+        st.warning(f"Skipped {name}: {reason}")
+    if saved:
+        st.success(
+            f"Saved {saved} receipt(s). Click **Categorize Now** on Overview "
+            "to OCR and process them."
+        )
+if "corrections_result" in st.session_state:
+    st.success(f"Saved {st.session_state.pop('corrections_result')} correction(s).")
+if "receipt_action_result" in st.session_state:
+    st.success(st.session_state.pop("receipt_action_result"))
+
 st.subheader("Upload a Receipt")
 uploaded_files = st.file_uploader(
     "Photo/scan of a receipt, or a PDF invoice (e.g. an Amazon order export)",
@@ -27,18 +45,15 @@ uploaded_files = st.file_uploader(
 )
 if uploaded_files and st.button("Save Uploaded Receipt(s)", type="primary"):
     saved = 0
+    skipped = []
     for f in uploaded_files:
         try:
             receipt_watcher.register_receipt_bytes(f.name, f.getvalue())
             saved += 1
         except ValueError as exc:
-            st.warning(f"Skipped {f.name}: {exc}")
-    if saved:
-        st.success(
-            f"Saved {saved} receipt(s). Click **Categorize Now** on Overview "
-            "to OCR and process them."
-        )
-        st.rerun()
+            skipped.append((f.name, str(exc)))
+    st.session_state["upload_result"] = (saved, skipped)
+    st.rerun()
 
 st.divider()
 st.subheader("Items Needing Price Review")
@@ -52,7 +67,7 @@ with db_setup.get_connection() as conn:
         "SELECT ri.id, r.date, r.llm_merchant_name, ri.item_name, "
         "ri.price_pass1, ri.price_pass2, ri.price_final "
         "FROM receipt_items ri JOIN receipts r ON r.id = ri.receipt_id "
-        "WHERE ri.verification_status = 'needs_review' "
+        "WHERE ri.verification_status = 'needs_review' AND r.is_removed = 0 "
         "ORDER BY r.date DESC"
     ).fetchall()
 
@@ -99,7 +114,7 @@ else:
                     )
                     updated += 1
             conn.commit()
-        st.success(f"Saved {updated} correction(s).")
+        st.session_state["corrections_result"] = updated
         st.rerun()
 
 st.divider()
@@ -112,7 +127,7 @@ st.caption(
 with db_setup.get_connection() as conn:
     ambiguous_receipts = conn.execute(
         "SELECT * FROM receipts WHERE match_status = 'unmatched' AND needs_review = 1 "
-        "AND llm_processed = 1 ORDER BY date DESC"
+        "AND llm_processed = 1 AND is_removed = 0 ORDER BY date DESC"
     ).fetchall()
 
 if not ambiguous_receipts:
@@ -171,7 +186,7 @@ with db_setup.get_connection() as conn:
         "orig.id AS original_id, orig.date AS original_date "
         "FROM receipts r JOIN receipts orig ON orig.id = r.duplicate_of_receipt_id "
         "WHERE r.duplicate_of_receipt_id IS NOT NULL AND r.needs_review = 1 "
-        "ORDER BY r.date DESC"
+        "AND r.is_removed = 0 ORDER BY r.date DESC"
     ).fetchall()
 
 if not possible_duplicates:
@@ -204,30 +219,81 @@ else:
 
 st.divider()
 st.subheader("All Receipts")
+st.caption(
+    "Expand a receipt to see its full itemized breakdown - every line item, "
+    "category, and price - plus Remove (soft-deletes it, excluding it from "
+    "your spend without losing it) and Reprocess (re-runs OCR/parsing on "
+    "just this one receipt, e.g. after fixing a categorization issue)."
+)
+
 with db_setup.get_connection() as conn:
     all_receipts = conn.execute(
-        "SELECT date, llm_merchant_name, llm_receipt_total, llm_processed, "
-        "has_discrepancy, match_status FROM receipts ORDER BY date DESC LIMIT 100"
+        "SELECT id, date, llm_merchant_name, llm_receipt_total, llm_processed, "
+        "has_discrepancy, match_status, is_removed, image_path FROM receipts "
+        "ORDER BY date DESC LIMIT 100"
     ).fetchall()
 
 if not all_receipts:
     st.caption("No receipts uploaded yet.")
 else:
-    st.dataframe(
-        pd.DataFrame(
-            [
-                {
-                    "Date": r["date"],
-                    "Merchant": r["llm_merchant_name"] or "(not processed yet)",
-                    "Total": r["llm_receipt_total"],
-                    "Processed": bool(r["llm_processed"]),
-                    "Has discrepancy": bool(r["has_discrepancy"]),
-                    "Match status": r["match_status"],
-                }
-                for r in all_receipts
-            ]
-        ),
-        hide_index=True,
-        width="stretch",
-        column_config={"Total": st.column_config.NumberColumn(format="$%.2f")},
-    )
+    for r in all_receipts:
+        removed_tag = " (removed)" if r["is_removed"] else ""
+        header = (
+            f"{r['date']} - {r['llm_merchant_name'] or '(not processed yet)'} - "
+            f"${r['llm_receipt_total'] or 0:,.2f} - {r['match_status']}{removed_tag}"
+        )
+        with st.expander(header):
+            with db_setup.get_connection() as item_conn:
+                items = item_conn.execute(
+                    "SELECT item_name, category, price_final, quantity, verification_status "
+                    "FROM receipt_items WHERE receipt_id = ? ORDER BY sort_order",
+                    (r["id"],),
+                ).fetchall()
+
+            if not items:
+                st.caption(
+                    "No items parsed yet." if not r["llm_processed"] else "No items on this receipt."
+                )
+            else:
+                st.dataframe(
+                    pd.DataFrame(
+                        [
+                            {
+                                "Item": i["item_name"],
+                                "Category": i["category"] or "(uncategorized)",
+                                "Qty": i["quantity"],
+                                "Price": i["price_final"],
+                                "Status": i["verification_status"],
+                            }
+                            for i in items
+                        ]
+                    ),
+                    hide_index=True,
+                    width="stretch",
+                    column_config={"Price": st.column_config.NumberColumn(format="$%.2f")},
+                )
+
+            ac1, ac2 = st.columns(2)
+            if not r["is_removed"]:
+                if ac1.button("Remove", key=f"remove_receipt_{r['id']}"):
+                    receipt_watcher.remove_receipt(r["id"])
+                    st.session_state["receipt_action_result"] = (
+                        f"Removed the {r['date']} receipt from {r['llm_merchant_name'] or 'this merchant'}."
+                    )
+                    st.rerun()
+                if r["llm_processed"] and ac2.button("Reprocess", key=f"reprocess_receipt_{r['id']}"):
+                    receipt_watcher.reprocess_receipt(r["id"])
+                    st.session_state["receipt_action_result"] = (
+                        "Moved back to pending - click Categorize Now on Overview to reprocess it."
+                    )
+                    st.rerun()
+            else:
+                if ac1.button("Restore", key=f"restore_receipt_{r['id']}"):
+                    with db_setup.get_connection() as restore_conn:
+                        restore_conn.execute(
+                            "UPDATE receipts SET is_removed = 0, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+                            (r["id"],),
+                        )
+                        restore_conn.commit()
+                    st.session_state["receipt_action_result"] = "Restored."
+                    st.rerun()

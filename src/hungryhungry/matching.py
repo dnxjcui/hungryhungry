@@ -128,7 +128,8 @@ def match_all_pending(conn) -> dict[str, int]:
     receipt_ids = [
         row["id"]
         for row in conn.execute(
-            "SELECT id FROM receipts WHERE llm_processed = 1 AND match_status = 'unmatched'"
+            "SELECT id FROM receipts WHERE llm_processed = 1 AND match_status = 'unmatched' "
+            "AND is_removed = 0"
         ).fetchall()
     ]
     for receipt_id in receipt_ids:

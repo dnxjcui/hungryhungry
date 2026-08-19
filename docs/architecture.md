@@ -53,7 +53,8 @@
 | `matching.py` | Receipt↔transaction matching (amount/date/merchant), independently testable |
 | `analytics.py` | Single source of truth for all dashboard aggregation, matching-aware (no double-counting). Reads through the `active_transactions` view, never the raw `transactions` table (see below) |
 | `categories.py` | The category tree (parent/child), merchant→category rules, and normalized merchant-name matching - see `docs/categorization.md` |
-| `receipt_watcher.py` | `watchdog` service watching the HFS folder, registers new receipts in the DB. Anonymizes filenames (date-prefixed random hash, never the original name) and dedupes by content hash, not filename |
+| `receipt_watcher.py` | `watchdog` service watching the HFS folder, registers new receipts in the DB. Anonymizes filenames (date-prefixed random hash, never the original name), rejects an exact-duplicate upload before it touches disk (content hash), and owns the `pending/`/`processed/` file lifecycle (`move_to_processed`, `move_to_pending`, `remove_receipt`, `reprocess_receipt`) - see `docs/categorization.md` |
+| `batch_status.py` | Thread-safe, process-global status for the on-demand LLM batch, so "Categorize Now"'s progress survives navigating to another Streamlit page and back - see below |
 | `locking.py` | `filelock` helper preventing a "Sync Now" click from colliding with the nightly batch |
 | `app.py` + `pages/` | Streamlit dashboard |
 | `native_app.py` | Native app shell (pywebview) - the primary way to run the app. Starts both backend servers, opens the dashboard in one chromeless window, and opens a second real native window per "Add an Account" click (see below) |
@@ -90,6 +91,25 @@ over from an institution-relinking bug were soft-deactivated, but their
 transactions weren't filtered anywhere, tripling every spend total. This
 view is the single point that filter is applied - a new query against the
 raw `transactions` table would silently reintroduce the bug.
+
+## Categorize Now runs in the background, independent of page navigation
+
+Streamlit reruns a page's whole script on every interaction, and
+`st.session_state` is scoped to a single page - neither survives clicking
+from Overview to another page and back, which is exactly what "Categorize
+Now"'s live progress needs to do. The Overview page's button starts
+`process_llm.run_batch()` on a background `threading.Thread` instead of
+calling it inline, with progress written into `batch_status.py` - a plain
+module-level object (guarded by a lock) rather than session state, since
+Streamlit's dashboard is one long-lived Python process serving every page:
+any page's script, at any point, can read the same in-memory status without
+needing IPC (there's no separate process to cross here, unlike
+`native_app.py`/`ipc.py`). Starting the batch on a thread also means
+clicking to another page no longer blocks on the batch finishing - the page
+script that started it isn't what's running the batch. Overview renders the
+live progress via `st.fragment(run_every=2)`, so it auto-refreshes on its
+own while the user is sitting on that page, not just when they navigate
+back to it.
 
 ## Data flow: dual-pass OCR discrepancy handling
 

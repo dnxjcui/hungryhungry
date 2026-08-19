@@ -4,20 +4,41 @@ Shows linked accounts/balances, a Sync Now control, and a Categorize Now
 control (runs the same LLM batch the nightly wake window runs, on demand -
 no need to wait for that window just to test/iterate). Adding/removing
 linked institutions lives on the Add an Account page (pages/5_Link_Bank.py).
+
+Categorize Now runs on a background thread (see batch_status.py) rather than
+blocking this script, so navigating to another page while it's running
+doesn't freeze that page - and coming back to Overview shows the batch's
+live progress, auto-refreshing every couple seconds via st.fragment, exactly
+as if you'd never left.
 """
+
+import threading
 
 import pandas as pd
 import streamlit as st
 
-from hungryhungry import analytics
+from hungryhungry import analytics, batch_status
 from hungryhungry.db import db_setup
+from hungryhungry.logging_setup import get_logger
 from hungryhungry.process_llm import run_batch
 from hungryhungry.sync_plaid import run_sync
+
+logger = get_logger(__name__)
 
 st.set_page_config(page_title="HungryHungry", layout="wide")
 
 st.title("HungryHungry")
 st.caption("Local personal finance dashboard")
+
+
+def _run_categorize_in_background() -> None:
+    try:
+        summary = run_batch(progress_callback=batch_status.update_progress)
+        batch_status.finish(summary)
+    except Exception as exc:  # noqa: BLE001 - surface to the UI, don't crash a daemon thread silently
+        logger.exception("Background LLM batch failed")
+        batch_status.fail(str(exc))
+
 
 col1, col2, col3 = st.columns([1, 1, 4])
 with col1:
@@ -32,33 +53,49 @@ with col1:
                 f"{summary.transactions_added} new transaction(s)."
             )
 with col2:
-    if st.button("Categorize Now", width="stretch"):
-        progress_bar = st.progress(0.0, text="Starting...")
-        feed_container = st.container(height=220, border=True)
-        feed_lines: list[str] = []
+    if batch_status.is_running():
+        st.button("Categorize Now", width="stretch", disabled=True)
+    elif st.button("Categorize Now", width="stretch"):
+        if batch_status.start():
+            threading.Thread(target=_run_categorize_in_background, daemon=True).start()
+        st.rerun()
 
-        def _on_progress(done: int, total: int, batch: list[dict]) -> None:
-            progress_bar.progress(
-                done / total if total else 1.0, text=f"Categorized {done}/{total} transactions"
-            )
-            for item in reversed(batch):  # most recent first
-                feed_lines.insert(
-                    0, f"**{item['category']}** - {item['normalized_merchant'] or item['raw_name']}"
-                )
-            feed_container.markdown("  \n".join(feed_lines[:50]))
 
-        with st.spinner("Running the LLM batch (OCR, parse, match still run without a live feed)..."):
-            summary = run_batch(progress_callback=_on_progress)
-        progress_bar.empty()
+@st.fragment(run_every=2)
+def _render_batch_status() -> None:
+    snap = batch_status.get_snapshot()
+    if snap["running"]:
+        done, total = snap["done"], snap["total"]
+        st.progress(
+            done / total if total else 0.0,
+            text=f"Categorizing... {done}/{total} transactions (OCR, parse, and match run after, without a live count)",
+        )
+        if snap["feed"]:
+            with st.container(height=220, border=True):
+                st.markdown("  \n".join(snap["feed"]))
+        return
 
-        if summary.errors:
-            st.warning(f"Ran with {len(summary.errors)} issue(s): {'; '.join(summary.errors)}")
-        else:
-            st.success(
-                f"Categorized {summary.transactions_categorized} transaction(s), "
-                f"OCR'd {summary.receipts_ocrd}, parsed {summary.receipts_parsed}, "
-                f"matched {summary.receipts_matched} receipt(s)."
-            )
+    summary = snap["summary"]
+    error = snap["error"]
+    if summary is None and error is None:
+        return
+
+    if error is not None:
+        st.error(f"Batch failed: {error}")
+    elif summary.errors:
+        st.warning(f"Ran with {len(summary.errors)} issue(s): {'; '.join(summary.errors)}")
+    else:
+        st.success(
+            f"Categorized {summary.transactions_categorized} transaction(s), "
+            f"OCR'd {summary.receipts_ocrd}, parsed {summary.receipts_parsed}, "
+            f"matched {summary.receipts_matched} receipt(s)."
+        )
+    if st.button("Dismiss", key="dismiss_batch_result"):
+        batch_status.clear_result()
+        st.rerun(scope="fragment")
+
+
+_render_batch_status()
 
 with db_setup.get_connection() as conn:
     accounts = conn.execute(

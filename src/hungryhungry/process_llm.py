@@ -20,7 +20,7 @@ import json
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from hungryhungry import categories, config, llm_client, matching, ocr
+from hungryhungry import categories, config, llm_client, matching, ocr, receipt_watcher
 from hungryhungry.db import db_setup
 from hungryhungry.llm_client import LLMJSONError
 from hungryhungry.logging_setup import get_logger
@@ -34,13 +34,22 @@ def _render_category_tree_for_prompt() -> str:
     """Shared by the transaction and receipt-item prompts, and by
     suggest_categories()'s context - one rendering of the tree so both
     "categorize this" and "suggest new categories" agree on what already
-    exists."""
-    tree = categories.get_category_tree()
+    exists. Deactivated categories are never offered as a pick-list option -
+    but a deactivated parent's still-active children have no usable group
+    label to nest under, so those are listed as standalone entries rather
+    than dropped or grouped under a name that's no longer valid (hence
+    include_inactive=True here, with the filtering done manually below,
+    rather than get_category_tree()'s own default active-only filter)."""
+    tree = categories.get_category_tree(include_inactive=True)
     lines = []
     for parent in tree:
-        if parent["children"]:
-            children = ", ".join(f'"{c}"' for c in parent["children"])
-            lines.append(f'- "{parent["name"]}" - or more specifically: {children}')
+        children = [c["name"] for c in parent["children"] if c["is_active"]]
+        if not parent["is_active"]:
+            lines.extend(f'- "{c}"' for c in children)
+            continue
+        if children:
+            joined = ", ".join(f'"{c}"' for c in children)
+            lines.append(f'- "{parent["name"]}" - or more specifically: {joined}')
         else:
             lines.append(f'- "{parent["name"]}"')
     return "\n".join(lines)
@@ -84,18 +93,31 @@ of real bank transaction merchants and their current categories, from a
 personal finance app. The EXISTING category tree is:
 {category_tree}
 
-Suggest up to 5 NEW top-level categories that would meaningfully improve
-organization for THIS person's actual spending patterns, based on merchants
-that seem miscategorized or awkwardly grouped under the current tree. For
-each, optionally suggest 2-4 child categories under it if a natural
-breakdown exists (like "Food" having "Groceries" and "Dining") - leave
-children empty if the category doesn't obviously split further. Do not
-suggest anything that duplicates or is a synonym of an existing category
-(parent or child) in the tree above.
+The EXISTING top-level categories are: {top_level_names}
+
+Suggest up to 5 new categories that would meaningfully improve organization
+for THIS person's actual spending patterns, based on merchants that seem
+miscategorized or awkwardly grouped under the current tree. For each
+suggestion, decide whether it's:
+
+1. A new CHILD of one of the EXISTING top-level categories listed above -
+   prefer this whenever the suggestion is really a more specific breakdown
+   of something that already exists (e.g. suggesting "Flights" when "Travel"
+   already exists should nest "Flights" under "Travel", not invent a
+   sibling top-level category). Set "parent" to that EXISTING top-level
+   category's exact name, and leave "children" empty (this tree is only two
+   levels deep - a nested suggestion can't have its own children).
+2. A genuinely NEW top-level category with no reasonable existing home. Set
+   "parent" to null. Optionally suggest 2-4 children under it if a natural
+   breakdown exists (like "Food" having "Groceries" and "Dining") - leave
+   children empty if it doesn't obviously split further.
+
+Do not suggest anything that duplicates or is a synonym of an existing
+category (parent or child) in the tree above.
 
 Respond with ONLY a JSON object of this exact shape, no markdown, no
 explanation:
-{{"suggestions": [{{"name": "<string>", "children": ["<string>", ...]}}, ...]}}
+{{"suggestions": [{{"name": "<string>", "parent": "<existing top-level name or null>", "children": ["<string>", ...]}}, ...]}}
 """
 
 
@@ -104,6 +126,14 @@ def _build_receipt_parse_prompt() -> str:
 and pass 2) of the same physical paper receipt. They may disagree in places
 due to OCR errors - do not try to reconcile them, parse EACH pass
 independently into its own list of line items.
+
+IMPORTANT - item prices must always be the PRE-TAX price printed next to
+each item (the sticker/menu price), in BOTH passes, even if the receipt's
+final total includes tax. Do not distribute or add tax into any item's
+price - report tax separately via the "tax" field below instead. This
+matters because two OCR passes of the same item are compared against each
+other afterward, and reporting tax-inclusive on one item but not the other
+would look like a genuine price disagreement when it isn't one.
 
 For each item, also assign a category from this tree (parent OR a more
 specific child) - the SAME category system used for bank transactions, so
@@ -118,11 +148,17 @@ explanation:
 {{
   "merchant_name": "<string>",
   "total": <number>,
+  "tax": <number or null>,
   "items_pass1": [{{"name": "<string>", "price": <number>, "quantity": <integer>, "category": "<string>"}}, ...],
   "items_pass2": [{{"name": "<string>", "price": <number>, "quantity": <integer>, "category": "<string>"}}, ...]
 }}
-Only include actually purchased line items - exclude subtotal/tax/total lines.
-If a pass's text is empty or unreadable, return an empty list for that pass.
+"total" is the final amount actually paid (tax included, if the receipt
+shows one). "tax" is the tax amount printed on the receipt (e.g. on a
+"Tax" or "Sales Tax" line), or null if the receipt shows no tax. Only
+include actually purchased line items in items_pass1/items_pass2 - exclude
+subtotal/tax/total lines from those arrays (tax is reported once via the
+"tax" field, not as a line item). If a pass's text is empty or unreadable,
+return an empty list for that pass.
 """
 
 
@@ -247,15 +283,16 @@ def categorize_transactions(conn, progress_callback=None) -> tuple[int, list[str
 
 def suggest_categories(sample_size: int = 60) -> list[dict]:
     """Samples recent categorized merchants and asks the LLM to propose new
-    top-level categories (each with optional child categories) beyond the
-    current tree - purely advisory, returns
-    [{"name": "Food", "children": ["Groceries", "Dining"]}, ...] for the
-    Categorization page to show as "add?" buttons (parent name on the
-    button, children as small text underneath). Doesn't touch the model's
-    keep_alive lifecycle itself since it's meant to be called standalone
-    (e.g. from a UI button), not as part of the nightly batch - callers
-    should treat this like any other on-demand LLM call and expect a brief
-    model load."""
+    categories beyond the current tree - purely advisory, returns
+    [{"name": "Flights", "parent": "Travel", "children": []}, ...] (parent is
+    None for a suggested new top-level category) for the Categorization
+    page to show as "add?" buttons. The LLM is shown the existing top-level
+    names and asked to prefer nesting a suggestion under one of them when it
+    fits, rather than always inventing a new top-level sibling. Doesn't
+    touch the model's keep_alive lifecycle itself since it's meant to be
+    called standalone (e.g. from a UI button), not as part of the nightly
+    batch - callers should treat this like any other on-demand LLM call and
+    expect a brief model load."""
     with db_setup.get_connection() as conn:
         rows = conn.execute(
             "SELECT DISTINCT llm_normalized_merchant AS merchant, llm_category AS category "
@@ -269,8 +306,10 @@ def suggest_categories(sample_size: int = 60) -> list[dict]:
 
     sample = [dict(r) for r in rows]
     existing_names = set(categories.get_all_category_names())
+    top_level_names = [p["name"] for p in categories.get_category_tree()]
     system_prompt = SUGGEST_CATEGORIES_SYSTEM_PROMPT_TEMPLATE.format(
-        category_tree=_render_category_tree_for_prompt()
+        category_tree=_render_category_tree_for_prompt(),
+        top_level_names=", ".join(f'"{n}"' for n in top_level_names),
     )
     user_prompt = json.dumps({"transactions": sample})
 
@@ -285,8 +324,15 @@ def suggest_categories(sample_size: int = 60) -> list[dict]:
         name = s.get("name") if isinstance(s, dict) else None
         if not name or name in existing_names:
             continue
-        children = [c for c in s.get("children", []) if c and c not in existing_names]
-        suggestions.append({"name": name, "children": children})
+        # A nested suggestion's "parent" must be a real existing top-level
+        # name - anything else (hallucinated, misspelled, or a child name)
+        # falls back to treating it as a new top-level suggestion instead of
+        # silently dropping it or nesting it somewhere wrong.
+        parent = s.get("parent")
+        if parent not in top_level_names:
+            parent = None
+        children = [] if parent else [c for c in s.get("children", []) if c and c not in existing_names]
+        suggestions.append({"name": name, "parent": parent, "children": children})
 
     return suggestions[:5]
 
@@ -296,7 +342,7 @@ def ocr_receipts(conn) -> tuple[int, list[str]]:
     errors: list[str] = []
 
     rows = conn.execute(
-        "SELECT id, image_path FROM receipts WHERE ocr_completed_at IS NULL"
+        "SELECT id, image_path FROM receipts WHERE ocr_completed_at IS NULL AND is_removed = 0"
     ).fetchall()
 
     for row in rows:
@@ -425,7 +471,8 @@ def _check_duplicate_receipt(conn, receipt_id: int, merchant_name: str | None, d
 
     candidates = conn.execute(
         "SELECT id, llm_merchant_name, llm_receipt_total FROM receipts "
-        "WHERE id != ? AND llm_processed = 1 AND duplicate_of_receipt_id IS NULL AND date = ?",
+        "WHERE id != ? AND llm_processed = 1 AND duplicate_of_receipt_id IS NULL "
+        "AND is_removed = 0 AND date = ?",
         (receipt_id, date),
     ).fetchall()
 
@@ -453,8 +500,8 @@ def parse_receipts(conn) -> tuple[int, list[str]]:
     errors: list[str] = []
 
     rows = conn.execute(
-        "SELECT id, date, ocr_text_pass1, ocr_text_pass2 FROM receipts "
-        "WHERE ocr_completed_at IS NOT NULL AND llm_processed = 0"
+        "SELECT id, date, image_path, ocr_text_pass1, ocr_text_pass2 FROM receipts "
+        "WHERE ocr_completed_at IS NOT NULL AND llm_processed = 0 AND is_removed = 0"
     ).fetchall()
 
     system_prompt = _build_receipt_parse_prompt()
@@ -499,6 +546,31 @@ def parse_receipts(conn) -> tuple[int, list[str]]:
                 ),
             )
 
+        # Reported separately from item prices by the parse prompt (which is
+        # explicitly told to keep item prices pre-tax) rather than derived by
+        # subtracting items from the total - using the receipt's own printed
+        # tax line is more robust than an arithmetic difference that would
+        # also absorb any other parsing error. Included in totals directly
+        # (it's real spend, no OCR-pass discrepancy applies to a single
+        # printed number) - categorized under "Other" since tax isn't
+        # attributable to any one item's category.
+        tax = response.get("tax")
+        if isinstance(tax, (int, float)) and tax > 0:
+            conn.execute(
+                "INSERT INTO receipt_items (receipt_id, item_name, category, price_pass1, "
+                "price_pass2, price_final, quantity, has_discrepancy, verification_status, "
+                "verified_at, verified_by, include_in_totals, sort_order) "
+                "VALUES (?, 'Tax', 'Other', ?, ?, ?, 1, 0, 'auto_verified', ?, 'auto', 1, ?)",
+                (
+                    row["id"],
+                    tax,
+                    tax,
+                    tax,
+                    dt.datetime.now().isoformat(),
+                    len(aligned),
+                ),
+            )
+
         conn.execute(
             "UPDATE receipts SET llm_processed=1, llm_processed_at=CURRENT_TIMESTAMP, "
             "llm_merchant_name=?, llm_receipt_total=?, llm_raw_response=?, has_discrepancy=?, "
@@ -512,6 +584,8 @@ def parse_receipts(conn) -> tuple[int, list[str]]:
                 row["id"],
             ),
         )
+
+        receipt_watcher.move_to_processed(conn, row["id"], row["image_path"])
 
         duplicate_of = _check_duplicate_receipt(
             conn, row["id"], response.get("merchant_name"), row["date"], response.get("total")

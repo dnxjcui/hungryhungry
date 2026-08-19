@@ -88,7 +88,7 @@ def get_daily_spend(start: dt.date, end: dt.date) -> pd.DataFrame:
         unmatched_receipt_rows = conn.execute(
             "SELECT r.date AS date, SUM(ri.price_final) AS amount "
             "FROM receipts r JOIN receipt_items ri ON ri.receipt_id = r.id "
-            "WHERE r.match_status = 'unmatched' AND r.llm_processed = 1 "
+            "WHERE r.match_status = 'unmatched' AND r.llm_processed = 1 AND r.is_removed = 0 "
             "AND ri.include_in_totals = 1 AND r.date BETWEEN ? AND ? "
             "GROUP BY r.date",
             (start.isoformat(), end.isoformat()),
@@ -148,7 +148,7 @@ def get_category_breakdown(start: dt.date, end: dt.date) -> pd.DataFrame:
         unmatched_items = conn.execute(
             "SELECT ri.category, ri.price_final FROM receipts r "
             "JOIN receipt_items ri ON ri.receipt_id = r.id "
-            "WHERE r.match_status = 'unmatched' AND r.llm_processed = 1 "
+            "WHERE r.match_status = 'unmatched' AND r.llm_processed = 1 AND r.is_removed = 0 "
             "AND ri.include_in_totals = 1 AND r.date BETWEEN ? AND ?",
             (start.isoformat(), end.isoformat()),
         ).fetchall()

@@ -16,12 +16,47 @@ CREATE TABLE IF NOT EXISTS schema_version (
 -- Deleting a row here only removes it from future pick-lists; transactions
 -- already carrying that category string keep it (llm_category is free
 -- text, not a foreign key), consistent with never deleting historical data.
+-- is_active: a deactivated category is hidden from every pick-list (LLM
+-- prompts, dropdowns, suggestion nesting) but never deleted - historical
+-- transactions/receipt_items already carrying its name keep it (free text,
+-- not a foreign key). Deactivating reassigns *current* usages to the
+-- category's immediate parent (or "Other" if it has none) - see
+-- category_deactivations below for how that's tracked so reactivating can
+-- undo exactly those reassignments and nothing else.
 CREATE TABLE IF NOT EXISTS categories (
     id INTEGER PRIMARY KEY,
     name TEXT NOT NULL UNIQUE,
     parent_id INTEGER REFERENCES categories(id),
+    is_active BOOLEAN NOT NULL DEFAULT 1,
     created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
+
+-- One row per deactivation event (categories.set_category_active). Snapshots
+-- the category's name and where its usages were reassigned to, so a later
+-- reactivation can revert exactly what this specific event changed - even
+-- across repeated deactivate/reactivate cycles, since each cycle gets its
+-- own row and reactivation only ever reverts the latest un-reverted one.
+CREATE TABLE IF NOT EXISTS category_deactivations (
+    id INTEGER PRIMARY KEY,
+    category_id INTEGER NOT NULL REFERENCES categories(id),
+    category_name TEXT NOT NULL,
+    reassigned_to TEXT NOT NULL,
+    deactivated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    reverted_at TIMESTAMP
+);
+
+-- Every individual row a deactivation event reassigned, so reactivation can
+-- revert exactly those rows - and only if the row's category still matches
+-- what the deactivation set it to (if the user manually recategorized it
+-- again in the meantime, reactivating must not clobber that later choice).
+CREATE TABLE IF NOT EXISTS category_deactivation_rows (
+    id INTEGER PRIMARY KEY,
+    deactivation_id INTEGER NOT NULL REFERENCES category_deactivations(id),
+    table_name TEXT NOT NULL CHECK (table_name IN ('transactions', 'receipt_items', 'merchant_category_rules')),
+    row_id INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_category_deactivation_rows_deactivation_id
+    ON category_deactivation_rows(deactivation_id);
 
 -- Seed categories. Idempotent (INSERT OR IGNORE by the UNIQUE name), so this
 -- can just run on every init_db() call - if the user has since renamed or
@@ -124,6 +159,12 @@ CREATE TABLE IF NOT EXISTS receipts (
     -- counted from the original. Kept (not deleted) so the user can review
     -- and clear the flag on the Receipts page if it's a false positive.
     duplicate_of_receipt_id INTEGER REFERENCES receipts(id),
+    -- Soft-delete, same convention as transactions.is_removed - the
+    -- Receipts page's "Remove" button sets this rather than deleting the
+    -- row, so the file and OCR/parse history stay recoverable. Also set
+    -- (then cleared) by "Reprocess", which resets a receipt to unprocessed
+    -- and moves its file back to data/receipts/pending/.
+    is_removed BOOLEAN NOT NULL DEFAULT 0,
     created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMP
 );

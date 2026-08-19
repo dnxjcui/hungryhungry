@@ -20,8 +20,9 @@ every `init_db()` call - never a manual migration step. See
 - Dates are stored as ISO `DATE` strings, local time (no timezone conversion
   applied — Plaid dates are already institution-local).
 - Soft-delete throughout, never hard-delete real data: `accounts.is_active`,
-  `plaid_items.is_active`, `receipts.duplicate_of_receipt_id` all exclude a
-  row from active use without removing it.
+  `plaid_items.is_active`, `categories.is_active`, `receipts.is_removed`,
+  `receipts.duplicate_of_receipt_id` all exclude a row from active use
+  without removing it.
 
 ## Tables
 
@@ -49,7 +50,13 @@ every `init_db()` call - never a manual migration step. See
   its definition always takes effect.
 - `categories` — the category tree: `parent_id IS NULL` = top-level (e.g.
   "Food"), set = a child (e.g. "Groceries" under "Food"). Seeded once via
-  idempotent `INSERT OR IGNORE`. See `docs/categorization.md`.
+  idempotent `INSERT OR IGNORE`. `is_active` toggles a category in/out of
+  every pick-list without deleting it - see `docs/categorization.md`.
+- `category_deactivations` / `category_deactivation_rows` — one row per
+  "deactivate this category" event, plus one row per transaction/
+  receipt_item/merchant_category_rules row it reassigned - lets reactivating
+  a category undo exactly what that specific deactivation changed, even
+  across repeated deactivate/reactivate cycles. See `docs/categorization.md`.
 - `merchant_category_rules` — one row per merchant the user has explicitly
   assigned a category to; applied retroactively and automatically to future
   transactions. See `docs/categorization.md`.
@@ -57,8 +64,11 @@ every `init_db()` call - never a manual migration step. See
   keeps its name despite this to avoid a wider refactor), plus both OCR
   passes' raw text, LLM-parsed merchant/total, discrepancy/match status
   flags, `source_hash` (SHA-256, for content-based dedup independent of the
-  anonymized filename), and `duplicate_of_receipt_id` (set when this
-  receipt appears to be a re-upload of an already-processed one).
+  anonymized filename), `duplicate_of_receipt_id` (set when this receipt
+  appears to be a re-upload of an already-processed one), and `is_removed`
+  (soft-delete via the Receipts page's Remove button). `image_path` points
+  into `data/receipts/pending/` until processed, then `data/receipts/
+  processed/` - see `docs/categorization.md`.
 - `receipt_items` — parsed line items per receipt, each with its own
   `category`, per-pass prices, discrepancy details, verification status,
   and `include_in_totals`.
@@ -76,5 +86,16 @@ every `init_db()` call - never a manual migration step. See
   if you're adding a new query over receipts, filter on `match_status`,
   not the duplicate flag directly - see `docs/categorization.md`.
 - `llm_category` (transactions) and `category` (receipt_items) are free
-  text, not foreign keys into `categories` - removing a category from the
-  tree never touches historical rows that already used its name.
+  text, not foreign keys into `categories`. There's no hard "removal" any
+  more, only `categories.is_active` - deactivating a category DOES actively
+  reassign every *current* row carrying its name (see
+  `category_deactivations` above and `docs/categorization.md`), which is a
+  deliberate exception to "historical rows are never touched" made because
+  the user explicitly wants deactivation to behave that way, not an
+  accidental one - a plain rename or a category the user never deactivates
+  still leaves historical rows alone exactly as before.
+- New receipt uploads always start in `data/receipts/pending/`; a receipt
+  moves to `data/receipts/processed/` the moment `process_llm.parse_receipts()`
+  finishes with it, and back to `pending/` if "Reprocess" resets it - always
+  via `receipt_watcher.move_to_processed()`/`move_to_pending()`, which also
+  update `image_path`, never a bare file move.

@@ -57,31 +57,52 @@ def find_matching_transaction_ids(conn, merchant_name: str, only_uncategorized: 
     return matches
 
 
-def get_category_tree() -> list[dict]:
-    """Top-level categories, each with `id` and a `children` list of names.
-    Used by the categorization prompt, the suggestion UI's parent/child
-    display, and the management UI's remove buttons."""
+FALLBACK_CATEGORY = "Other"
+
+
+def get_category_tree(include_inactive: bool = False) -> list[dict]:
+    """Top-level categories, each with `id`, `is_active`, and a `children`
+    list of `{"id", "name", "is_active"}` dicts. Used by the categorization
+    prompt (include_inactive=False - inactive categories are never offered
+    as a pick-list option), the suggestion UI's parent/child display, and the
+    Manage Categories UI (include_inactive=True, so inactive categories still
+    show up with a "reactivate" control instead of just disappearing)."""
     with db_setup.get_connection() as conn:
         rows = conn.execute(
-            "SELECT id, name, parent_id FROM categories ORDER BY name"
+            "SELECT id, name, parent_id, is_active FROM categories ORDER BY name"
         ).fetchall()
 
     rows = [dict(r) for r in rows]
     tree: dict[int, dict] = {}
     for r in rows:
         if r["parent_id"] is None:
-            tree.setdefault(r["id"], {"id": r["id"], "name": r["name"], "children": []})
+            if not include_inactive and not r["is_active"]:
+                continue
+            tree.setdefault(
+                r["id"], {"id": r["id"], "name": r["name"], "is_active": bool(r["is_active"]), "children": []}
+            )
     for r in rows:
         if r["parent_id"] is not None and r["parent_id"] in tree:
-            tree[r["parent_id"]]["children"].append(r["name"])
+            if not include_inactive and not r["is_active"]:
+                continue
+            tree[r["parent_id"]]["children"].append(
+                {"id": r["id"], "name": r["name"], "is_active": bool(r["is_active"])}
+            )
     return sorted(tree.values(), key=lambda c: c["name"])
 
 
-def get_all_category_names() -> list[str]:
+def get_all_category_names(active_only: bool = True) -> list[str]:
     """Every category name (parent and child), flattened - the exact list
-    offered to the LLM and shown in dropdowns."""
+    offered to the LLM and shown in dropdowns. active_only=True (the
+    default) excludes deactivated categories, since they should never be
+    assignable to a transaction going forward - pass False for admin/history
+    views that need to show everything."""
+    query = "SELECT name FROM categories"
+    if active_only:
+        query += " WHERE is_active = 1"
+    query += " ORDER BY name"
     with db_setup.get_connection() as conn:
-        rows = conn.execute("SELECT name FROM categories ORDER BY name").fetchall()
+        rows = conn.execute(query).fetchall()
     return [r["name"] for r in rows]
 
 
@@ -137,15 +158,130 @@ def add_category_with_children(name: str, children: list[str]) -> None:
         add_category(child, parent_name=name)
 
 
-def remove_category(category_id: int) -> None:
-    """Only removes it (and, if it's a parent, its children - a parent
-    can't meaningfully outlive its children in a 2-level tree) from future
-    pick-lists. Transactions already carrying that category string are
-    untouched (llm_category is free text, not a foreign key)."""
+_REASSIGNABLE_TABLES = {
+    "transactions": "llm_category",
+    "receipt_items": "category",
+    "merchant_category_rules": "category",
+}
+
+
+def deactivate_category(category_id: int) -> dict:
+    """Deactivates a single category (parent OR child - each is toggled
+    independently, a parent staying active/inactive has no effect on its
+    children). Every current usage of this exact category name - in
+    transactions, receipt_items, and merchant_category_rules - is reassigned
+    to its immediate parent, or to FALLBACK_CATEGORY ("Other") if it has none
+    (per explicit request: "it should automatically get sorted into its
+    immediate upper-level category, or misc if there is none"). Every
+    reassigned row is recorded in category_deactivation_rows so
+    reactivate_category() can undo exactly this event later, even across
+    repeated deactivate/reactivate cycles."""
     with db_setup.get_connection() as conn:
-        conn.execute("DELETE FROM categories WHERE parent_id = ?", (category_id,))
-        conn.execute("DELETE FROM categories WHERE id = ?", (category_id,))
+        row = conn.execute(
+            "SELECT id, name, parent_id, is_active FROM categories WHERE id = ?",
+            (category_id,),
+        ).fetchone()
+        if row is None:
+            raise ValueError(f"No category with id={category_id}")
+        if not row["is_active"]:
+            return {"already_inactive": True}
+        if row["name"] == FALLBACK_CATEGORY:
+            raise ValueError(
+                f'"{FALLBACK_CATEGORY}" is the fallback every other deactivation reassigns '
+                "into - it can't be deactivated itself."
+            )
+
+        if row["parent_id"] is not None:
+            parent = conn.execute(
+                "SELECT name FROM categories WHERE id = ?", (row["parent_id"],)
+            ).fetchone()
+            reassigned_to = parent["name"] if parent else FALLBACK_CATEGORY
+        else:
+            reassigned_to = FALLBACK_CATEGORY
+
+        cursor = conn.execute(
+            "INSERT INTO category_deactivations (category_id, category_name, reassigned_to) "
+            "VALUES (?, ?, ?)",
+            (category_id, row["name"], reassigned_to),
+        )
+        deactivation_id = cursor.lastrowid
+
+        counts = {}
+        for table, column in _REASSIGNABLE_TABLES.items():
+            matching_rows = conn.execute(
+                f"SELECT id FROM {table} WHERE {column} = ?", (row["name"],)
+            ).fetchall()
+            for r in matching_rows:
+                conn.execute(
+                    "INSERT INTO category_deactivation_rows (deactivation_id, table_name, row_id) "
+                    "VALUES (?, ?, ?)",
+                    (deactivation_id, table, r["id"]),
+                )
+            if matching_rows:
+                conn.execute(
+                    f"UPDATE {table} SET {column}=?, updated_at=CURRENT_TIMESTAMP WHERE {column} = ?",
+                    (reassigned_to, row["name"]),
+                )
+            counts[table] = len(matching_rows)
+
+        conn.execute("UPDATE categories SET is_active = 0 WHERE id = ?", (category_id,))
         conn.commit()
+        return {"reassigned_to": reassigned_to, **counts}
+
+
+def reactivate_category(category_id: int) -> dict:
+    """Reverts the most recent (un-reverted) deactivation of this category:
+    every row it reassigned is set back to this category's name, UNLESS that
+    row's category has since been changed again to something other than the
+    reassignment target (a later manual recategorization is never
+    clobbered)."""
+    with db_setup.get_connection() as conn:
+        row = conn.execute(
+            "SELECT id, name, is_active FROM categories WHERE id = ?", (category_id,)
+        ).fetchone()
+        if row is None:
+            raise ValueError(f"No category with id={category_id}")
+        if row["is_active"]:
+            return {"already_active": True}
+
+        deactivation = conn.execute(
+            "SELECT id, reassigned_to FROM category_deactivations "
+            "WHERE category_id = ? AND reverted_at IS NULL "
+            "ORDER BY deactivated_at DESC LIMIT 1",
+            (category_id,),
+        ).fetchone()
+
+        reverted = 0
+        skipped = 0
+        if deactivation is not None:
+            tracked_rows = conn.execute(
+                "SELECT table_name, row_id FROM category_deactivation_rows WHERE deactivation_id = ?",
+                (deactivation["id"],),
+            ).fetchall()
+            for tracked in tracked_rows:
+                table = tracked["table_name"]
+                column = _REASSIGNABLE_TABLES[table]
+                current = conn.execute(
+                    f"SELECT {column} FROM {table} WHERE id = ?", (tracked["row_id"],)
+                ).fetchone()
+                if current is None:
+                    continue
+                if current[column] == deactivation["reassigned_to"]:
+                    conn.execute(
+                        f"UPDATE {table} SET {column}=?, updated_at=CURRENT_TIMESTAMP WHERE id=?",
+                        (row["name"], tracked["row_id"]),
+                    )
+                    reverted += 1
+                else:
+                    skipped += 1  # changed again since deactivation - leave it alone
+            conn.execute(
+                "UPDATE category_deactivations SET reverted_at = CURRENT_TIMESTAMP WHERE id = ?",
+                (deactivation["id"],),
+            )
+
+        conn.execute("UPDATE categories SET is_active = 1 WHERE id = ?", (category_id,))
+        conn.commit()
+        return {"reverted": reverted, "skipped": skipped}
 
 
 def list_merchant_rules() -> list[dict]:

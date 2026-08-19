@@ -229,6 +229,61 @@ def test_parse_receipts_inserts_verified_and_flagged_items(db_with_receipt):
     assert items[1]["has_discrepancy"] == 1
 
 
+def test_parse_receipts_adds_a_separate_tax_line_item(db_with_receipt):
+    fake_response = {
+        "merchant_name": "Trader Joe's",
+        "total": 5.94,
+        "tax": 0.46,
+        "items_pass1": [{"name": "Bananas", "price": 1.99, "quantity": 1, "category": "Groceries"}],
+        "items_pass2": [{"name": "Bananas", "price": 1.99, "quantity": 1, "category": "Groceries"}],
+    }
+    with db_setup.get_connection() as conn:
+        conn.execute(
+            "UPDATE receipts SET ocr_text_pass1='x', ocr_text_pass2='y', "
+            "ocr_completed_at=CURRENT_TIMESTAMP"
+        )
+        conn.commit()
+
+    with patch("hungryhungry.process_llm.llm_client.chat_json", return_value=fake_response):
+        with db_setup.get_connection() as conn:
+            process_llm.parse_receipts(conn)
+
+    with db_setup.get_connection() as conn:
+        items = conn.execute("SELECT * FROM receipt_items ORDER BY sort_order").fetchall()
+
+    assert len(items) == 2
+    assert items[0]["item_name"] == "Bananas"
+    assert items[0]["price_final"] == 1.99  # pre-tax, unchanged by the tax line
+    assert items[1]["item_name"] == "Tax"
+    assert items[1]["price_final"] == 0.46
+    assert items[1]["include_in_totals"] == 1
+    assert items[1]["category"] == "Other"
+
+
+def test_parse_receipts_skips_tax_line_when_no_tax_reported(db_with_receipt):
+    fake_response = {
+        "merchant_name": "Trader Joe's",
+        "total": 1.99,
+        "tax": None,
+        "items_pass1": [{"name": "Bananas", "price": 1.99, "quantity": 1, "category": "Groceries"}],
+        "items_pass2": [{"name": "Bananas", "price": 1.99, "quantity": 1, "category": "Groceries"}],
+    }
+    with db_setup.get_connection() as conn:
+        conn.execute(
+            "UPDATE receipts SET ocr_text_pass1='x', ocr_text_pass2='y', "
+            "ocr_completed_at=CURRENT_TIMESTAMP"
+        )
+        conn.commit()
+
+    with patch("hungryhungry.process_llm.llm_client.chat_json", return_value=fake_response):
+        with db_setup.get_connection() as conn:
+            process_llm.parse_receipts(conn)
+
+    with db_setup.get_connection() as conn:
+        items = conn.execute("SELECT * FROM receipt_items").fetchall()
+    assert len(items) == 1  # no Tax row added
+
+
 def test_categorize_transactions_calls_progress_callback_with_total(
     db_with_uncategorized_transactions,
 ):
@@ -289,9 +344,46 @@ def test_suggest_categories_returns_llm_suggestions_excluding_existing(db_with_u
         suggestions = process_llm.suggest_categories()
 
     assert suggestions == [
-        {"name": "Pets", "children": ["Vet"]},  # "Food" child dropped - already exists
-        {"name": "Travel", "children": []},
+        {"name": "Pets", "parent": None, "children": ["Vet"]},  # "Food" child dropped - already exists
+        {"name": "Travel", "parent": None, "children": []},
     ]
+
+
+def test_suggest_categories_nests_under_an_existing_top_level_category(db_with_uncategorized_transactions):
+    with db_setup.get_connection() as conn:
+        conn.execute(
+            "UPDATE transactions SET llm_normalized_merchant = 'Merchant 0', llm_category = 'Other'"
+        )
+        conn.commit()
+
+    fake_response = {
+        "suggestions": [
+            {"name": "Flights", "parent": "Transportation", "children": []},
+        ]
+    }
+    with patch("hungryhungry.process_llm.llm_client.chat_json", return_value=fake_response):
+        suggestions = process_llm.suggest_categories()
+
+    assert suggestions == [{"name": "Flights", "parent": "Transportation", "children": []}]
+
+
+def test_suggest_categories_falls_back_to_top_level_for_bogus_parent(db_with_uncategorized_transactions):
+    with db_setup.get_connection() as conn:
+        conn.execute(
+            "UPDATE transactions SET llm_normalized_merchant = 'Merchant 0', llm_category = 'Other'"
+        )
+        conn.commit()
+
+    fake_response = {
+        "suggestions": [
+            # "Groceries" is a CHILD, not an existing top-level - not a valid nesting target
+            {"name": "Vegan", "parent": "Groceries", "children": ["Tofu Shops"]},
+        ]
+    }
+    with patch("hungryhungry.process_llm.llm_client.chat_json", return_value=fake_response):
+        suggestions = process_llm.suggest_categories()
+
+    assert suggestions == [{"name": "Vegan", "parent": None, "children": ["Tofu Shops"]}]
 
 
 def test_suggest_categories_returns_empty_with_no_categorized_transactions(tmp_path, monkeypatch):

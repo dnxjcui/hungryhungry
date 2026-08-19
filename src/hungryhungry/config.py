@@ -97,6 +97,14 @@ RECEIPTS_WATCH_FOLDER = _get("RECEIPTS_WATCH_FOLDER")
 # --- Database ---
 DB_PATH = REPO_ROOT / _get("DB_PATH", "data/finance.db")
 RECEIPTS_DATA_DIR = REPO_ROOT / "data" / "receipts"
+# Split so an unprocessed receipt only ever lives in one small folder
+# (pending/) regardless of how many receipts have been processed overall -
+# lets "Reprocess" move a single receipt back into the queue without
+# touching anything else, and makes "what's left to process" visible in the
+# filesystem at a glance. Processed receipts move to processed/ once
+# process_llm.parse_receipts() finishes with them.
+RECEIPTS_PENDING_DIR = RECEIPTS_DATA_DIR / "pending"
+RECEIPTS_PROCESSED_DIR = RECEIPTS_DATA_DIR / "processed"
 LOCKS_DIR = REPO_ROOT / "data" / "locks"
 LOGS_DIR = REPO_ROOT / "logs"
 IPC_DIR = REPO_ROOT / "data" / "ipc"

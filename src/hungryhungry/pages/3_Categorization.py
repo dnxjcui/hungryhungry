@@ -15,6 +15,33 @@ from hungryhungry.process_llm import suggest_categories
 st.set_page_config(page_title="Categorization - HungryHungry", layout="wide")
 st.title("Categorization")
 
+# Rendered here (top of script) rather than inline right before st.rerun() -
+# a message shown immediately before st.rerun() is unreliable in Streamlit,
+# the rerun can cut it off before the frontend displays it (same pattern as
+# pages/5_Link_Bank.py's unlink flow).
+if "category_toggle_result" in st.session_state:
+    name, active, result = st.session_state.pop("category_toggle_result")
+    if active:
+        if result.get("already_active"):
+            st.info(f'"{name}" was already active.')
+        else:
+            st.success(
+                f'Reactivated "{name}" - reverted {result["reverted"]} row(s) back to it '
+                f'({result["skipped"]} left as-is, recategorized again since it was deactivated).'
+            )
+    else:
+        if result.get("already_inactive"):
+            st.info(f'"{name}" was already inactive.')
+        else:
+            moved = result["transactions"] + result["receipt_items"] + result["merchant_category_rules"]
+            st.success(
+                f'Deactivated "{name}" - reassigned {moved} row(s) to "{result["reassigned_to"]}". '
+                "Reactivating will move them back."
+            )
+if "category_save_result" in st.session_state:
+    merchants_changed, total_updated = st.session_state.pop("category_save_result")
+    st.success(f"Updated {merchants_changed} merchant(s), {total_updated} transaction(s) total.")
+
 # Fixed hue order - see dataviz skill references/palette.md. Never cycle or
 # reassign based on rank; a category always gets the same slot.
 _CATEGORY_COLORS = [
@@ -77,25 +104,59 @@ else:
 
 st.divider()
 st.subheader("Manage Categories")
+st.caption(
+    "Each category toggles independently - deactivating one reassigns its "
+    "current transactions/items to its immediate parent (or \"Other\" if "
+    "it's top-level); reactivating moves them back. Nothing is ever deleted."
+)
 
-tree = categories.get_category_tree()
-st.write("**Current categories:**")
-for parent in tree:
+management_tree = categories.get_category_tree(include_inactive=True)
+for parent in management_tree:
     pc1, pc2 = st.columns([5, 1])
-    if parent["children"]:
-        pc1.markdown(f"**{parent['name']}**  \n<small>{', '.join(parent['children'])}</small>", unsafe_allow_html=True)
-    else:
-        pc1.markdown(f"**{parent['name']}**")
-    if pc2.button("Remove", key=f"remove_cat_{parent['id']}"):
-        categories.remove_category(parent["id"])
+    label = parent["name"] if parent["is_active"] else f"~~{parent['name']}~~ (inactive)"
+    pc1.markdown(f"**{label}**")
+    if pc2.button(
+        "Deactivate" if parent["is_active"] else "Reactivate",
+        key=f"toggle_cat_{parent['id']}",
+        width="stretch",
+    ):
+        if parent["is_active"]:
+            result = categories.deactivate_category(parent["id"])
+        else:
+            result = categories.reactivate_category(parent["id"])
+        st.session_state["category_toggle_result"] = (parent["name"], not parent["is_active"], result)
         st.rerun()
+
+    if parent["children"]:
+        for child in parent["children"]:
+            cc1, cc2 = st.columns([5, 1])
+            child_label = child["name"] if child["is_active"] else f"~~{child['name']}~~ (inactive)"
+            cc1.markdown(f"&nbsp;&nbsp;&nbsp;&nbsp;{child_label}", unsafe_allow_html=True)
+            if cc2.button(
+                "Deactivate" if child["is_active"] else "Reactivate",
+                key=f"toggle_cat_{child['id']}",
+                width="stretch",
+            ):
+                if child["is_active"]:
+                    result = categories.deactivate_category(child["id"])
+                else:
+                    result = categories.reactivate_category(child["id"])
+                st.session_state["category_toggle_result"] = (child["name"], not child["is_active"], result)
+                st.rerun()
+
+if "add_category_result" in st.session_state:
+    added_name, error = st.session_state.pop("add_category_result")
+    if error:
+        st.warning(error)
+    else:
+        st.success(f'Added "{added_name}".')
 
 st.write("")
 c1, c2, c3 = st.columns([2, 2, 1])
 with c1:
     new_category = st.text_input("New category name", placeholder="e.g. Food")
 with c2:
-    parent_options = ["(top-level)"] + [p["name"] for p in tree]
+    parent_options = ["(top-level)"] + [p["name"] for p in categories.get_category_tree()]
     parent_choice = st.selectbox("Parent (optional)", parent_options)
 with c3:
     st.write("")
@@ -105,10 +166,10 @@ with c3:
             categories.add_category(
                 new_category, parent_name=None if parent_choice == "(top-level)" else parent_choice
             )
-            st.success(f'Added "{new_category.strip()}".')
-            st.rerun()
+            st.session_state["add_category_result"] = (new_category.strip(), None)
         except ValueError as exc:
-            st.warning(str(exc))
+            st.session_state["add_category_result"] = (new_category.strip(), str(exc))
+        st.rerun()
 
 if st.button("Suggest Categories with LLM"):
     with st.spinner("Analyzing your recent transactions..."):
@@ -117,15 +178,26 @@ if st.button("Suggest Categories with LLM"):
         st.caption("No suggestions - either not enough categorized history yet, or nothing stood out.")
 
 if st.session_state.get("category_suggestions"):
-    st.write("Suggested categories, based on your actual transaction history:")
+    st.write(
+        "Suggested categories, based on your actual transaction history. "
+        "**Bold** ones are new top-level categories; the rest nest under an "
+        "existing one you already have:"
+    )
     sugg_cols = st.columns(min(len(st.session_state["category_suggestions"]), 4))
     for i, suggestion in enumerate(st.session_state["category_suggestions"]):
         with sugg_cols[i % len(sugg_cols)]:
-            label = suggestion["name"]
-            if suggestion["children"]:
-                label += "\n\n" + ", ".join(suggestion["children"])
-            if st.button(label, key=f"add_suggestion_{suggestion['name']}", width="stretch"):
-                categories.add_category_with_children(suggestion["name"], suggestion["children"])
+            if suggestion["parent"]:
+                st.caption(f"Nested under existing **{suggestion['parent']}**")
+                button_label = suggestion["name"]
+            else:
+                button_label = suggestion["name"]
+                if suggestion["children"]:
+                    button_label += "\n\n" + ", ".join(suggestion["children"])
+            if st.button(button_label, key=f"add_suggestion_{suggestion['name']}", width="stretch"):
+                if suggestion["parent"]:
+                    categories.add_category(suggestion["name"], parent_name=suggestion["parent"])
+                else:
+                    categories.add_category_with_children(suggestion["name"], suggestion["children"])
                 st.session_state["category_suggestions"] = [
                     s for s in st.session_state["category_suggestions"] if s["name"] != suggestion["name"]
                 ]
@@ -212,7 +284,5 @@ else:
                 seen_merchants.add(row["Merchant"])
                 total_updated += categories.set_merchant_category(row["Merchant"], row["Category"])
                 merchants_changed += 1
-            st.success(
-                f"Updated {merchants_changed} merchant(s), {total_updated} transaction(s) total."
-            )
+            st.session_state["category_save_result"] = (merchants_changed, total_updated)
             st.rerun()

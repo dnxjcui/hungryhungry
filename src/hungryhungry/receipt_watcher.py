@@ -12,6 +12,7 @@ anything from the user's upload inbox.
 from __future__ import annotations
 
 import hashlib
+import shutil
 import time
 import uuid
 from datetime import datetime
@@ -59,18 +60,68 @@ def _pick_dest_path(original_name: str) -> Path:
     """Date-prefixed random hash, NOT the original filename - receipt images
     often carry personal metadata/context in their original name (e.g. a
     phone's auto-generated name, or something a user typed), and per
-    explicit request, uploaded receipts should never retain it."""
-    config.RECEIPTS_DATA_DIR.mkdir(parents=True, exist_ok=True)
+    explicit request, uploaded receipts should never retain it. Every new
+    upload lands in pending/ - move_to_processed() relocates it once
+    process_llm.parse_receipts() finishes with it, so pending/ only ever
+    holds what's actually left to process."""
+    config.RECEIPTS_PENDING_DIR.mkdir(parents=True, exist_ok=True)
     date_prefix = datetime.now().strftime("%Y%m%d")
     suffix = Path(original_name).suffix.lower()
-    dest_path = config.RECEIPTS_DATA_DIR / f"{date_prefix}_{uuid.uuid4().hex}{suffix}"
+    dest_path = config.RECEIPTS_PENDING_DIR / f"{date_prefix}_{uuid.uuid4().hex}{suffix}"
     while dest_path.exists():  # practically never collides, but stay safe
-        dest_path = config.RECEIPTS_DATA_DIR / f"{date_prefix}_{uuid.uuid4().hex}{suffix}"
+        dest_path = config.RECEIPTS_PENDING_DIR / f"{date_prefix}_{uuid.uuid4().hex}{suffix}"
     return dest_path
 
 
 def _hash_bytes(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
+
+
+def _find_existing_by_hash(source_hash: str) -> int | None:
+    """An ACTIVE (not soft-removed) receipt already holding these exact
+    bytes - checked before ever writing a new upload to disk, so a
+    byte-for-byte re-upload (e.g. double-tapping "Save" on the same file)
+    can't waste storage. A removed receipt's hash is not a match, so
+    "Remove" + re-upload the same file is still possible."""
+    with db_setup.get_connection() as conn:
+        row = conn.execute(
+            "SELECT id FROM receipts WHERE source_hash = ? AND is_removed = 0",
+            (source_hash,),
+        ).fetchone()
+    return row["id"] if row else None
+
+
+def move_to_processed(conn, receipt_id: int, current_path: str) -> str:
+    """Relocates a receipt's file from pending/ to processed/ once
+    process_llm.parse_receipts() has finished with it, and updates
+    receipts.image_path to match. Keeps pending/ small (only what's left to
+    process) and lets a single receipt be reprocessed (move_to_pending)
+    without touching any other file. No-ops (returns the path unchanged) if
+    the file isn't where the DB thinks it is."""
+    src = Path(current_path)
+    if not src.exists():
+        logger.warning(f"Receipt {receipt_id}'s file is missing, can't move to processed/: {src}")
+        return current_path
+    config.RECEIPTS_PROCESSED_DIR.mkdir(parents=True, exist_ok=True)
+    dest = config.RECEIPTS_PROCESSED_DIR / src.name
+    shutil.move(str(src), str(dest))
+    conn.execute("UPDATE receipts SET image_path = ? WHERE id = ?", (str(dest), receipt_id))
+    return str(dest)
+
+
+def move_to_pending(conn, receipt_id: int, current_path: str) -> str:
+    """The reverse of move_to_processed() - used by the Receipts page's
+    "Reprocess" action to put a single receipt's file back in the
+    processing queue without touching any other receipt."""
+    src = Path(current_path)
+    if not src.exists():
+        logger.warning(f"Receipt {receipt_id}'s file is missing, can't move to pending/: {src}")
+        return current_path
+    config.RECEIPTS_PENDING_DIR.mkdir(parents=True, exist_ok=True)
+    dest = config.RECEIPTS_PENDING_DIR / src.name
+    shutil.move(str(src), str(dest))
+    conn.execute("UPDATE receipts SET image_path = ? WHERE id = ?", (str(dest), receipt_id))
+    return str(dest)
 
 
 def _insert_receipt_row(dest_path: Path, date: str, date_source: str, source_hash: str) -> int:
@@ -88,23 +139,32 @@ def register_receipt_bytes(original_filename: str, data: bytes) -> int:
     """Used by the Streamlit manual upload button (pages/4_Receipts.py). The
     bytes are already fully in hand, so - unlike register_receipt() below,
     used for files arriving via HFS - there's no need to wait for a stable
-    file size."""
+    file size. Raises ValueError (without writing anything to disk) if these
+    exact bytes already belong to an active receipt - the actual fix for
+    duplicate-upload storage waste, since the file is rejected before it
+    ever touches disk rather than being cleaned up after the fact."""
     if not _is_supported_receipt_file(Path(original_filename)):
         raise ValueError(f"Not a supported receipt file type: {original_filename}")
+
+    source_hash = _hash_bytes(data)
+    existing_id = _find_existing_by_hash(source_hash)
+    if existing_id is not None:
+        raise ValueError(f"Already uploaded as receipt #{existing_id} - this exact file was skipped")
 
     dest_path = _pick_dest_path(original_filename)
     dest_path.write_bytes(data)
     receipt_id = _insert_receipt_row(
-        dest_path, datetime.now().date().isoformat(), "user", _hash_bytes(data)
+        dest_path, datetime.now().date().isoformat(), "user", source_hash
     )
     logger.info(f"Registered manually uploaded receipt {receipt_id}: {dest_path}")
     return receipt_id
 
 
 def register_receipt(source_path: Path) -> int | None:
-    """Copies source_path into data/receipts/ and inserts a receipts row.
-    Returns the new receipt id, or None if it was already registered
-    (matched by content hash) or the source disappeared."""
+    """Copies source_path into data/receipts/pending/ and inserts a receipts
+    row. Returns the new receipt id, or None if it's a supported file type
+    but already registered (matched by content hash against an active
+    receipt), the source disappeared, or it's not a supported file type."""
     if not _is_supported_receipt_file(source_path):
         return None
     if not _wait_until_stable(source_path):
@@ -112,11 +172,17 @@ def register_receipt(source_path: Path) -> int | None:
         return None
 
     source_bytes = source_path.read_bytes()
+    source_hash = _hash_bytes(source_bytes)
+    existing_id = _find_existing_by_hash(source_hash)
+    if existing_id is not None:
+        logger.info(f"{source_path.name} matches active receipt #{existing_id} by content hash, skipping")
+        return None
+
     dest_path = _pick_dest_path(source_path.name)
     dest_path.write_bytes(source_bytes)  # not shutil.copy2 - avoids preserving original metadata
 
     file_mtime = datetime.fromtimestamp(source_path.stat().st_mtime).date().isoformat()
-    receipt_id = _insert_receipt_row(dest_path, file_mtime, "file_mtime", _hash_bytes(source_bytes))
+    receipt_id = _insert_receipt_row(dest_path, file_mtime, "file_mtime", source_hash)
 
     logger.info(f"Registered receipt {receipt_id}: {source_path.name} -> {dest_path}")
     return receipt_id
@@ -131,6 +197,57 @@ def _already_registered(source_path: Path) -> bool:
             "SELECT 1 FROM receipts WHERE source_hash = ?", (source_hash,)
         ).fetchone()
     return row is not None
+
+
+def remove_receipt(receipt_id: int) -> None:
+    """Soft-deletes a receipt (never hard-delete, per CLAUDE.md) - the row
+    and its file both stay in place, just excluded from every future OCR/
+    parse/match/analytics pass (see the is_removed filters throughout).
+    Unlinks it from any transaction it was matched to, so that transaction's
+    spend falls back to its own category instead of pointing at a receipt
+    that's no longer counted."""
+    with db_setup.get_connection() as conn:
+        conn.execute(
+            "UPDATE receipts SET is_removed = 1, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+            (receipt_id,),
+        )
+        conn.execute(
+            "UPDATE transactions SET matched_receipt_id = NULL, updated_at = CURRENT_TIMESTAMP "
+            "WHERE matched_receipt_id = ?",
+            (receipt_id,),
+        )
+        conn.commit()
+
+
+def reprocess_receipt(receipt_id: int) -> None:
+    """Resets a single already-processed receipt back to its pre-OCR state
+    and moves its file back into pending/ - lets one receipt be redone (e.g.
+    after fixing a categorization bug) without re-running OCR/LLM on
+    anything else, which is the whole point of the pending/processed folder
+    split. Its parsed items are deleted (regenerable output, not source
+    data - the underlying file is untouched) and any transaction match is
+    cleared so matching.match_all_pending() re-evaluates it fresh next run."""
+    with db_setup.get_connection() as conn:
+        row = conn.execute("SELECT image_path FROM receipts WHERE id = ?", (receipt_id,)).fetchone()
+        if row is None:
+            raise ValueError(f"No receipt with id={receipt_id}")
+
+        conn.execute("DELETE FROM receipt_items WHERE receipt_id = ?", (receipt_id,))
+        conn.execute(
+            "UPDATE transactions SET matched_receipt_id = NULL, updated_at = CURRENT_TIMESTAMP "
+            "WHERE matched_receipt_id = ?",
+            (receipt_id,),
+        )
+        conn.execute(
+            "UPDATE receipts SET ocr_text_pass1=NULL, ocr_text_pass2=NULL, ocr_pass1_method=NULL, "
+            "ocr_pass2_method=NULL, ocr_completed_at=NULL, llm_processed=0, llm_processed_at=NULL, "
+            "llm_merchant_name=NULL, llm_receipt_total=NULL, llm_raw_response=NULL, "
+            "has_discrepancy=0, needs_review=0, match_status='unmatched', match_confidence=NULL, "
+            "duplicate_of_receipt_id=NULL, is_removed=0, updated_at=CURRENT_TIMESTAMP WHERE id=?",
+            (receipt_id,),
+        )
+        move_to_pending(conn, receipt_id, row["image_path"])
+        conn.commit()
 
 
 class ReceiptHandler(FileSystemEventHandler):

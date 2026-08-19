@@ -201,3 +201,73 @@ Also shipped in this pass, all per explicit request:
   (which this change broke) to a SHA-256 content hash, which is more
   correct anyway - two different filenames with identical bytes are
   genuinely the same file.
+
+## 2026-08-19 — Category deactivation, suggestion nesting, tax handling, upload dedup, background batch
+
+All resolved via `AskUserQuestion` before implementing, across several
+rounds - screenshots of the existing Manage Categories / Suggested
+Categories UI prompted the first round.
+
+- **Categories deactivate instead of delete**, toggled individually (parent
+  and child both toggle independently - a parent's state doesn't affect its
+  children). User's stated reasoning: "I don't want to fully remove
+  categories, that's unproductive." Deactivating reassigns every *current*
+  row carrying that category name to its immediate parent (or "Other" if
+  none) - a deliberate, narrow exception to "historical data is never
+  touched," scoped to only the one category being deactivated. Chose
+  **"auto-revert on reactivation"** over a simpler "leave reassigned rows as
+  they are" default - this needed real tracking machinery
+  (`category_deactivations` / `category_deactivation_rows`, one row per
+  event and one per row it touched) so reactivating can undo precisely what
+  that deactivation changed, without clobbering a *later* manual
+  recategorization made in the meantime (checked by comparing the row's
+  current value against what the deactivation set it to before reverting).
+  See `docs/categorization.md`.
+- **LLM category suggestions now prefer nesting under an existing top-level
+  category** rather than always proposing a new one - triggered by the LLM
+  suggesting a redundant "Healthcare" top-level right next to an existing
+  "Health" one. The suggestion prompt now lists existing top-level names and
+  asks the LLM to nest when it fits; the UI distinguishes "new top-level"
+  from "nested under existing X" suggestions rather than rendering both as
+  the same kind of button.
+- **Tax is reported as its own receipt-item line, never folded into item
+  prices** - traced to real receipts where one OCR pass read an item's
+  pre-tax price and the other read a tax-inclusive price for the *same*
+  item, which looked exactly like a genuine per-pass price disagreement and
+  got wrongly flagged needs-review. Fixed at the root (the parse prompt now
+  explicitly forbids tax-inclusive item prices in either pass and asks for
+  a separate `tax` field read off the receipt's own tax line) rather than
+  trying to detect and repair the symptom after the fact.
+- **Duplicate uploads are rejected before they touch disk** (SHA-256 content
+  hash against active receipts) - the actual fix for the storage-growth
+  concern the user raised, since a byte-for-byte re-upload never gets
+  written in the first place. This is a different mechanism from the
+  existing merchant+date+total duplicate-*receipt* detection (which runs
+  after parsing and catches two *different* photos of the same physical
+  receipt) - both are needed, they catch different things.
+- **`data/receipts/` split into `pending/` and `processed/`** - requested so
+  (a) two different photos of the same receipt can coexist without the
+  upload-time hash check rejecting the second one, since the merchant+date+
+  total check downstream still prevents double-counting, and (b) a single
+  receipt can be reprocessed (`receipt_watcher.reprocess_receipt()`,
+  triggered by a new **Reprocess** button) without touching any other
+  receipt's file. **Remove** is a separate, softer soft-delete
+  (`is_removed`) - recoverable via a **Restore** button, never touches the
+  file.
+- **Receipts page gained a full itemized breakdown** - each receipt in the
+  All Receipts list is now an expander showing every parsed line item,
+  category, and price, with Remove/Reprocess/Restore actions inline.
+- **Save-confirmation messages no longer flash and vanish** - `st.success()`
+  called immediately before `st.rerun()` is unreliable in Streamlit (the
+  rerun can cut it off before the frontend renders it). Fixed on the
+  Categorization and Receipts pages using the same session-state-carried-
+  message pattern already used by `pages/5_Link_Bank.py`'s unlink flow:
+  store the result in `st.session_state`, render it at the top of the
+  script on the next run.
+- **"Categorize Now" runs on a background thread** so navigating to another
+  page no longer blocks on it finishing, and its progress is still visible
+  (live, via `st.fragment(run_every=2)`) when navigating back to Overview.
+  New module `batch_status.py` holds this as plain lock-guarded module state
+  rather than `st.session_state`, since Streamlit's dashboard is one
+  long-lived process serving every page - no IPC needed, unlike
+  `native_app.py`. See `docs/architecture.md`.

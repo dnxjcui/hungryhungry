@@ -11,11 +11,15 @@ def db(tmp_path, monkeypatch):
     return config.DB_PATH
 
 
+def _child_names(parent: dict) -> set[str]:
+    return {c["name"] for c in parent["children"]}
+
+
 def test_seeded_tree_has_food_with_groceries_and_dining(db):
     tree = categories.get_category_tree()
     food = next(c for c in tree if c["name"] == "Food")
 
-    assert set(food["children"]) == {"Groceries", "Dining"}
+    assert _child_names(food) == {"Groceries", "Dining"}
 
 
 def test_get_all_category_names_includes_seeded_categories(db):
@@ -38,7 +42,7 @@ def test_add_category_with_existing_parent_becomes_a_child(db):
 
     tree = categories.get_category_tree()
     food = next(c for c in tree if c["name"] == "Food")
-    assert "Coffee Shops" in food["children"]
+    assert "Coffee Shops" in _child_names(food)
 
 
 def test_add_category_with_new_parent_creates_both(db):
@@ -46,7 +50,7 @@ def test_add_category_with_new_parent_creates_both(db):
 
     tree = categories.get_category_tree()
     transportation = next(c for c in tree if c["name"] == "Transportation")
-    assert "Rideshare" in transportation["children"]
+    assert "Rideshare" in _child_names(transportation)
 
 
 def test_add_category_rejects_duplicate_name(db):
@@ -64,38 +68,150 @@ def test_add_category_with_children_adds_parent_and_all_children(db):
 
     tree = categories.get_category_tree()
     travel = next(c for c in tree if c["name"] == "Travel")
-    assert set(travel["children"]) == {"Flights", "Hotels"}
+    assert _child_names(travel) == {"Flights", "Hotels"}
 
 
-def test_remove_category_removes_parent_and_children_from_tree(db):
-    categories.add_category_with_children("Travel", ["Flights", "Hotels"])
+def _category_id(name: str) -> int:
+    tree = categories.get_category_tree(include_inactive=True)
+    for parent in tree:
+        if parent["name"] == name:
+            return parent["id"]
+        for child in parent["children"]:
+            if child["name"] == name:
+                return child["id"]
+    raise AssertionError(f"{name} not found in tree")
+
+
+def test_deactivate_category_hides_it_from_active_tree_and_pick_list(db):
+    categories.deactivate_category(_category_id("Groceries"))
+
     tree = categories.get_category_tree()
-    travel_id = next(c["id"] for c in tree if c["name"] == "Travel")
-
-    categories.remove_category(travel_id)
-
-    tree = categories.get_category_tree()
-    assert not any(c["name"] == "Travel" for c in tree)
-    assert "Flights" not in categories.get_all_category_names()
+    food = next(c for c in tree if c["name"] == "Food")
+    assert "Groceries" not in _child_names(food)
+    assert "Groceries" not in categories.get_all_category_names()
 
 
-def test_remove_category_does_not_touch_historical_transactions(db):
-    tree = categories.get_category_tree()
-    food_id = next(c["id"] for c in tree if c["name"] == "Food")
+def test_deactivate_category_still_shows_in_include_inactive_tree(db):
+    categories.deactivate_category(_category_id("Groceries"))
 
+    tree = categories.get_category_tree(include_inactive=True)
+    food = next(c for c in tree if c["name"] == "Food")
+    groceries = next(c for c in food["children"] if c["name"] == "Groceries")
+    assert groceries["is_active"] is False
+
+
+def test_deactivate_child_reassigns_usages_to_parent(db):
     with db_setup.get_connection() as conn:
         conn.execute("INSERT INTO accounts (name, type) VALUES ('Checking', 'checking')")
         conn.execute(
             "INSERT INTO transactions (account_id, date, raw_name, amount, llm_category) "
-            "VALUES (1, '2026-08-15', 'Test', 10.0, 'Food')"
+            "VALUES (1, '2026-08-15', 'Test', 10.0, 'Groceries')"
         )
         conn.commit()
 
-    categories.remove_category(food_id)
+    result = categories.deactivate_category(_category_id("Groceries"))
 
+    assert result["reassigned_to"] == "Food"
+    assert result["transactions"] == 1
     with db_setup.get_connection() as conn:
         txn = conn.execute("SELECT llm_category FROM transactions").fetchone()
-    assert txn["llm_category"] == "Food"  # historical data untouched
+    assert txn["llm_category"] == "Food"
+
+
+def test_deactivate_top_level_reassigns_usages_to_other(db):
+    with db_setup.get_connection() as conn:
+        conn.execute("INSERT INTO accounts (name, type) VALUES ('Checking', 'checking')")
+        conn.execute(
+            "INSERT INTO transactions (account_id, date, raw_name, amount, llm_category) "
+            "VALUES (1, '2026-08-15', 'Test', 10.0, 'Utilities')"
+        )
+        conn.commit()
+
+    result = categories.deactivate_category(_category_id("Utilities"))
+
+    assert result["reassigned_to"] == "Other"
+    with db_setup.get_connection() as conn:
+        txn = conn.execute("SELECT llm_category FROM transactions").fetchone()
+    assert txn["llm_category"] == "Other"
+
+
+def test_deactivate_category_cannot_deactivate_fallback(db):
+    with pytest.raises(ValueError):
+        categories.deactivate_category(_category_id("Other"))
+
+
+def test_deactivate_category_reassigns_merchant_rules_too(db):
+    categories.set_merchant_category("Trader Joe's", "Groceries")
+
+    categories.deactivate_category(_category_id("Groceries"))
+
+    rules = categories.list_merchant_rules()
+    assert rules[0]["category"] == "Food"
+
+
+def test_reactivate_category_reverts_reassigned_transactions(db):
+    with db_setup.get_connection() as conn:
+        conn.execute("INSERT INTO accounts (name, type) VALUES ('Checking', 'checking')")
+        conn.execute(
+            "INSERT INTO transactions (account_id, date, raw_name, amount, llm_category) "
+            "VALUES (1, '2026-08-15', 'Test', 10.0, 'Groceries')"
+        )
+        conn.commit()
+    groceries_id = _category_id("Groceries")
+    categories.deactivate_category(groceries_id)
+
+    result = categories.reactivate_category(groceries_id)
+
+    assert result["reverted"] == 1
+    with db_setup.get_connection() as conn:
+        txn = conn.execute("SELECT llm_category FROM transactions").fetchone()
+    assert txn["llm_category"] == "Groceries"
+    assert "Groceries" in categories.get_all_category_names()
+
+
+def test_reactivate_category_does_not_clobber_a_later_manual_recategorization(db):
+    with db_setup.get_connection() as conn:
+        conn.execute("INSERT INTO accounts (name, type) VALUES ('Checking', 'checking')")
+        conn.execute(
+            "INSERT INTO transactions (account_id, date, raw_name, amount, llm_category) "
+            "VALUES (1, '2026-08-15', 'Test', 10.0, 'Groceries')"
+        )
+        conn.commit()
+    groceries_id = _category_id("Groceries")
+    categories.deactivate_category(groceries_id)  # reassigns the row to "Food"
+
+    with db_setup.get_connection() as conn:
+        conn.execute("UPDATE transactions SET llm_category = 'Dining'")  # user manually changed it since
+        conn.commit()
+
+    result = categories.reactivate_category(groceries_id)
+
+    assert result["reverted"] == 0
+    assert result["skipped"] == 1
+    with db_setup.get_connection() as conn:
+        txn = conn.execute("SELECT llm_category FROM transactions").fetchone()
+    assert txn["llm_category"] == "Dining"  # not clobbered back to Groceries
+
+
+def test_deactivate_then_reactivate_cycle_twice_only_reverts_latest(db):
+    with db_setup.get_connection() as conn:
+        conn.execute("INSERT INTO accounts (name, type) VALUES ('Checking', 'checking')")
+        conn.execute(
+            "INSERT INTO transactions (account_id, date, raw_name, amount, llm_category) "
+            "VALUES (1, '2026-08-15', 'Test', 10.0, 'Groceries')"
+        )
+        conn.commit()
+    groceries_id = _category_id("Groceries")
+
+    categories.deactivate_category(groceries_id)
+    categories.reactivate_category(groceries_id)
+    categories.deactivate_category(groceries_id)
+    result = categories.reactivate_category(groceries_id)
+
+    assert result["reverted"] == 1
+    with db_setup.get_connection() as conn:
+        txn = conn.execute("SELECT llm_category FROM transactions").fetchone()
+    assert txn["llm_category"] == "Groceries"
 
 
 def test_get_top_level_ancestor_for_child_returns_parent(db):
