@@ -1,0 +1,24 @@
+name: hungryhungry
+channels:
+  - conda-forge
+dependencies:
+  - python=3.11
+  - streamlit
+  - pandas
+  - numpy
+  - scikit-learn
+  - plotly
+  - matplotlib
+  - pytesseract
+  - opencv
+  - sqlite
+  - watchdog
+  - filelock
+  - fastapi
+  - uvicorn
+  - python-dotenv
+  - openai
+  - pip
+  - pip:
+      - plaid-python
+      - pillow-heif

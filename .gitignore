@@ -1,0 +1,36 @@
+# Secrets
+.env
+
+# Local data (financial DB, receipt images, locks) - never committed
+data/
+logs/
+
+# SQLite
+*.db
+*.db-wal
+*.db-shm
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.eggs/
+build/
+dist/
+
+# Conda / venv
+.venv/
+env/
+venv/
+
+# Streamlit
+.streamlit/secrets.toml
+
+# OS / editor
+.vscode/
+.idea/
+Thumbs.db
+.DS_Store
+
+# Task Scheduler export (may contain machine-specific paths/usernames; keep local)
+docs/scheduled_task_definition.xml
