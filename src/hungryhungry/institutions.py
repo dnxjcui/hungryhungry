@@ -89,9 +89,25 @@ def unlink_institution(
         conn.execute(
             "UPDATE plaid_items SET is_active = 0 WHERE id = ?", (plaid_item_id,)
         )
+        # Only clear the .env token if no OTHER active row still shares this
+        # env var name - found the hard way: unconditionally clearing it
+        # here wiped out a still-live sibling row's token too, since
+        # duplicate links (the bug this module exists to clean up after)
+        # share one env var name by construction.
+        other_active_users = conn.execute(
+            "SELECT COUNT(*) AS c FROM plaid_items "
+            "WHERE access_token_env_var = ? AND is_active = 1 AND id != ?",
+            (item["access_token_env_var"], plaid_item_id),
+        ).fetchone()["c"]
         conn.commit()
 
-    set_key(str(config.ENV_PATH), item["access_token_env_var"], "")
-    os.environ.pop(item["access_token_env_var"], None)
+    if other_active_users == 0:
+        set_key(str(config.ENV_PATH), item["access_token_env_var"], "")
+        os.environ.pop(item["access_token_env_var"], None)
+    else:
+        logger.info(
+            f"Leaving {item['access_token_env_var']} in .env - still used by "
+            f"{other_active_users} other active link(s)"
+        )
     logger.info(f"Unlinked {item['institution_name']} (plaid_items id={plaid_item_id})")
     return item["institution_name"]

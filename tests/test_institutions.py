@@ -86,6 +86,33 @@ def test_unlink_institution_raises_for_unknown_id(isolated_env):
         institutions.unlink_institution(99999)
 
 
+def test_unlink_institution_does_not_clear_env_var_still_used_by_another_active_row(
+    isolated_env, tmp_path
+):
+    """Critical: two active rows sharing one env var (the exact duplicate-
+    link bug this module cleans up after) - unlinking one must NOT clear
+    the token the other still needs to keep syncing."""
+    with db_setup.get_connection() as conn:
+        conn.execute(
+            "INSERT INTO plaid_items (item_id, institution_name, access_token_env_var) "
+            "VALUES (?, ?, ?)",
+            ("item-2", "Chase", "PLAID_ACCESS_TOKEN_CHASE"),
+        )
+        conn.commit()
+
+    with patch("hungryhungry.institutions.plaid_client") as mock_client_module:
+        mock_client_module.get_client.return_value = object()
+        institutions.unlink_institution(isolated_env, revoke=False)
+
+    import os
+
+    assert os.environ.get("PLAID_ACCESS_TOKEN_CHASE") == "fake-token"  # untouched
+    assert "PLAID_ACCESS_TOKEN_CHASE" not in config.ENV_PATH.read_text()  # never written empty
+    remaining = institutions.list_linked_institutions()
+    assert len(remaining) == 1
+    assert remaining[0]["institution_name"] == "Chase"  # the other row survives
+
+
 def test_unlink_institution_revoke_false_never_calls_plaid(isolated_env):
     """Critical safety case: cleaning up a stale duplicate row whose env var
     now points at a DIFFERENT (still-active) item's token must never call
