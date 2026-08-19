@@ -37,6 +37,15 @@ PLAID_CLIENT_ID = _get("PLAID_CLIENT_ID")
 PLAID_SECRET = _get("PLAID_SECRET")
 PLAID_ENV = _get("PLAID_ENV", "development")
 
+# Fixed OAuth redirect target (see plaid_link_server.py's /link route). Must
+# be registered exactly in the Plaid Dashboard under Team Settings > API >
+# Allowed redirect URIs before OAuth institutions (Chase, BofA, etc.) work.
+# Plaid requires HTTPS even for localhost - see docs/setup_plaid.md for the
+# self-signed cert this points at.
+PLAID_REDIRECT_URI = "https://localhost:8765/link"
+TLS_CERT_PATH = REPO_ROOT / "data" / "certs" / "localhost-cert.pem"
+TLS_KEY_PATH = REPO_ROOT / "data" / "certs" / "localhost-key.pem"
+
 
 def env_var_for_institution(institution_name: str) -> str:
     """Deterministically derives a .env var name from any institution name,

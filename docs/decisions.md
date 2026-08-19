@@ -32,3 +32,24 @@ context on each):
 - HEIC photos: `pillow-heif` dependency added, rather than requiring an
   iPhone camera setting change.
 - Dashboard launch: manual, via a desktop shortcut — not auto-launch at logon.
+
+## 2026-08-18 — Plaid Link: iframe embedding doesn't work for OAuth banks
+
+Found while testing the real Link flow against Chase: Link got stuck on a
+loading spinner after picking a bank. Root cause: OAuth institutions (most
+large US banks) redirect the whole browser tab to their own login page and
+back, and that top-level redirect is silently blocked when Link is embedded
+in Streamlit's `components.html` sandboxed iframe.
+
+Fix: `plaid_link_server.py` now serves the Link UI as a real standalone page
+(`GET /link`), which the Streamlit page links to via `st.link_button` so it
+opens in a genuine browser tab. The same `/link` URL doubles as the OAuth
+redirect target (Plaid's documented pattern), using `sessionStorage` to
+carry the `link_token` and institution name across the redirect round-trip.
+
+Along the way, also discovered (real API errors, not assumptions): Plaid
+rejects `redirect_uri` values that aren't HTTPS, even for `localhost`, and
+separately requires the redirect URI to be pre-registered in the Plaid
+Dashboard. Generated a self-signed cert for `https://localhost:8765` (see
+`docs/setup_plaid.md`) and registering the redirect URI is now a documented
+one-time manual step for the account owner.

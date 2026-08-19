@@ -48,14 +48,27 @@ def get_client() -> plaid_api.PlaidApi:
     return plaid_api.PlaidApi(api_client)
 
 
-def create_link_token(client: plaid_api.PlaidApi, client_user_id: str, products: list[Products]) -> str:
-    request = LinkTokenCreateRequest(
+def create_link_token(
+    client: plaid_api.PlaidApi,
+    client_user_id: str,
+    products: list[Products],
+    redirect_uri: str | None = None,
+) -> str:
+    """redirect_uri is required for OAuth institutions (most large US banks,
+    e.g. Chase/BofA) - Link redirects the whole tab to the bank's login page
+    and back. It must exactly match a URI registered in the Plaid Dashboard
+    under Team Settings > API > Allowed redirect URIs. See
+    docs/setup_plaid.md."""
+    kwargs = dict(
         products=products,
         client_name="HungryHungry",
         country_codes=[CountryCode("US")],
         language="en",
         user=LinkTokenCreateRequestUser(client_user_id=client_user_id),
     )
+    if redirect_uri:
+        kwargs["redirect_uri"] = redirect_uri
+    request = LinkTokenCreateRequest(**kwargs)
     response = client.link_token_create(request)
     return response.link_token
 

@@ -19,6 +19,14 @@ if [ ! -f "$PYTHON" ]; then
     exit 1
 fi
 
+CERT="data/certs/localhost-cert.pem"
+KEY="data/certs/localhost-key.pem"
+if [ ! -f "$CERT" ] || [ ! -f "$KEY" ]; then
+    echo "Missing $CERT / $KEY - see docs/setup_plaid.md to generate the self-signed cert"
+    echo "(required because Plaid's OAuth redirect_uri must be HTTPS, even for localhost)."
+    exit 1
+fi
+
 cleanup() {
     echo ""
     echo "Stopping servers..."
@@ -26,8 +34,9 @@ cleanup() {
 }
 trap cleanup EXIT INT TERM
 
-echo "Starting Plaid Link helper on http://localhost:8765 ..."
-"$PYTHON" -m uvicorn hungryhungry.plaid_link_server:app --port 8765 &
+echo "Starting Plaid Link helper on https://localhost:8765 ..."
+"$PYTHON" -m uvicorn hungryhungry.plaid_link_server:app --port 8765 \
+    --ssl-certfile "$CERT" --ssl-keyfile "$KEY" &
 UVICORN_PID=$!
 
 echo "Starting Streamlit dashboard on http://localhost:8501 ..."
