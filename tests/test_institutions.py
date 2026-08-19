@@ -43,9 +43,10 @@ def test_list_linked_institutions_includes_account_count(isolated_env):
 def test_unlink_institution_deactivates_accounts_not_delete(isolated_env):
     with patch("hungryhungry.institutions.plaid_client") as mock_client_module:
         mock_client_module.get_client.return_value = object()
-        name = institutions.unlink_institution(isolated_env)
+        result = institutions.unlink_institution(isolated_env)
 
-    assert name == "Chase"
+    assert result.institution_name == "Chase"
+    assert result.revoked_via_plaid is True
     mock_client_module.remove_item.assert_called_once()
 
     with db_setup.get_connection() as conn:
@@ -75,10 +76,28 @@ def test_unlink_institution_survives_plaid_revoke_failure(isolated_env):
     with patch("hungryhungry.institutions.plaid_client") as mock_client_module:
         mock_client_module.get_client.return_value = object()
         mock_client_module.remove_item.side_effect = Exception("Plaid API down")
-        name = institutions.unlink_institution(isolated_env)  # must not raise
+        result = institutions.unlink_institution(isolated_env)  # must not raise
 
-    assert name == "Chase"
+    assert result.institution_name == "Chase"
+    assert result.revoked_via_plaid is False  # caller must be told this, not just "removed"
+    assert "Plaid API down" in result.reason_not_revoked
     assert institutions.list_linked_institutions() == []
+
+
+def test_unlink_institution_with_dead_token_reports_not_revoked(isolated_env, monkeypatch):
+    """Exact real scenario that caused confusion: the env var already holds
+    an empty string (a previously-lost token), revoke defaults to True, and
+    Plaid must never be called with an empty/falsy token - the caller needs
+    to be told this explicitly rather than seeing a bare success."""
+    monkeypatch.setenv("PLAID_ACCESS_TOKEN_CHASE", "")
+
+    with patch("hungryhungry.institutions.plaid_client") as mock_client_module:
+        result = institutions.unlink_institution(isolated_env)
+
+    assert result.revoked_via_plaid is False
+    assert result.reason_not_revoked is not None
+    mock_client_module.get_client.assert_not_called()
+    mock_client_module.remove_item.assert_not_called()
 
 
 def test_unlink_institution_raises_for_unknown_id(isolated_env):
@@ -118,9 +137,10 @@ def test_unlink_institution_revoke_false_never_calls_plaid(isolated_env):
     now points at a DIFFERENT (still-active) item's token must never call
     Plaid at all, or it would revoke the wrong, still-wanted connection."""
     with patch("hungryhungry.institutions.plaid_client") as mock_client_module:
-        name = institutions.unlink_institution(isolated_env, revoke=False)
+        result = institutions.unlink_institution(isolated_env, revoke=False)
 
-    assert name == "Chase"
+    assert result.institution_name == "Chase"
+    assert result.revoked_via_plaid is False
     mock_client_module.get_client.assert_not_called()
     mock_client_module.remove_item.assert_not_called()
     assert institutions.list_linked_institutions() == []

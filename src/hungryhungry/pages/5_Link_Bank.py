@@ -31,6 +31,21 @@ from hungryhungry import institutions, ipc
 st.set_page_config(page_title="Link Bank - HungryHungry")
 st.title("Add an Account")
 
+# Shown here (rather than inline right before st.rerun()) because a message
+# rendered immediately before st.rerun() is unreliable in Streamlit - the
+# rerun can start before the frontend has a chance to display it.
+if "unlink_result" in st.session_state:
+    result = st.session_state.pop("unlink_result")
+    if result.revoked_via_plaid:
+        st.success(f"Removed {result.institution_name} and revoked access with Plaid.")
+    else:
+        st.warning(
+            f"Removed {result.institution_name} from this app, but could NOT revoke "
+            f"access with Plaid ({result.reason_not_revoked}). It will still count "
+            "toward your Plaid connection limit and Plaid may still have access - "
+            "use **Open Plaid Portal** below to fully revoke it."
+        )
+
 st.write(
     "Opens a separate window to securely log into your bank or brokerage "
     "through Plaid. Works for any institution - search for it there."
@@ -75,9 +90,8 @@ else:
             with c3:
                 cc1, cc2 = st.columns(2)
                 if cc1.button("Confirm", key=f"do_unlink_{inst['id']}", type="primary"):
-                    name = institutions.unlink_institution(inst["id"])
+                    st.session_state["unlink_result"] = institutions.unlink_institution(inst["id"])
                     st.session_state[confirm_key] = False
-                    st.success(f"Removed {name} from this app. Past transactions are kept.")
                     st.rerun()
                 if cc2.button("Cancel", key=f"cancel_unlink_{inst['id']}"):
                     st.session_state[confirm_key] = False
