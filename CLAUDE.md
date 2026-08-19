@@ -23,6 +23,17 @@ These apply to every session working in this repo, not just the initial build.
    If a decision has already been recorded in `docs/decisions.md` or the plan file,
    follow that instead of re-asking.
 
+   **Every time the user asks a question — including UI/UX feedback or a
+   critique of something already built, not just an open build-order
+   question — respond with `AskUserQuestion` laying out the concrete options
+   and defer to their choice.** This applies even when a reasonable-seeming
+   default exists; multiple rebuilds of the same page from guessed intent
+   are expensive and have repeatedly missed what was actually wanted. Do not
+   also implement anything in that same turn — the tool call itself pauses
+   the work; wait for the real answer before touching code.
+
+
+
 2. **Never delete without asking.** Never remove or overwrite files without the
    user's explicit confirmation first. This includes (not limited to): `rm -rf`,
    `git clean`, `git reset --hard`, `git checkout -- <path>`, `DROP TABLE`, an

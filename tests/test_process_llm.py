@@ -229,6 +229,97 @@ def test_parse_receipts_inserts_verified_and_flagged_items(db_with_receipt):
     assert items[1]["has_discrepancy"] == 1
 
 
+def test_parse_receipts_retries_when_items_dont_cover_the_subtotal(db_with_receipt):
+    """Real bug: a 3-item Amazon receipt where the model's first attempt
+    only extracted 1 item, missing ~$36 of a ~$56 subtotal despite the OCR
+    text clearly containing all three - confirmed by reading the receipt's
+    actual stored OCR text. The fix retries once with a stronger prompt and
+    keeps whichever attempt covers more of the reported subtotal."""
+    incomplete_response = {
+        "merchant_name": "Amazon.com",
+        "total": 49.94,
+        "subtotal": 49.94,  # matches the complete_response's 3-item sum below
+        "tax": None,
+        "items_pass1": [{"name": "Kasa Smart Plug", "price": 13.96, "quantity": 1, "category": "Shopping"}],
+        "items_pass2": [{"name": "Kasa Smart Plug", "price": 13.96, "quantity": 1, "category": "Shopping"}],
+    }
+    complete_response = {
+        "merchant_name": "Amazon.com",
+        "total": 49.94,
+        "subtotal": 49.94,
+        "tax": None,
+        "items_pass1": [
+            {"name": "Kitchen Tongs", "price": 5.99, "quantity": 1, "category": "Shopping"},
+            {"name": "Vinyl Record Player", "price": 29.99, "quantity": 1, "category": "Shopping"},
+            {"name": "Kasa Smart Plug", "price": 13.96, "quantity": 1, "category": "Shopping"},
+        ],
+        "items_pass2": [
+            {"name": "Kitchen Tongs", "price": 5.99, "quantity": 1, "category": "Shopping"},
+            {"name": "Vinyl Record Player", "price": 29.99, "quantity": 1, "category": "Shopping"},
+            {"name": "Kasa Smart Plug", "price": 13.96, "quantity": 1, "category": "Shopping"},
+        ],
+    }
+    with db_setup.get_connection() as conn:
+        conn.execute(
+            "UPDATE receipts SET ocr_text_pass1='x', ocr_text_pass2='y', "
+            "ocr_completed_at=CURRENT_TIMESTAMP"
+        )
+        conn.commit()
+
+    with patch(
+        "hungryhungry.process_llm.llm_client.chat_json",
+        side_effect=[incomplete_response, complete_response],
+    ) as mock_chat_json:
+        with db_setup.get_connection() as conn:
+            processed, errors = process_llm.parse_receipts(conn)
+
+    assert mock_chat_json.call_count == 2  # original attempt + one retry
+    assert processed == 1
+    assert errors == []  # the retry succeeded, nothing left to flag
+
+    with db_setup.get_connection() as conn:
+        items = conn.execute("SELECT item_name FROM receipt_items ORDER BY sort_order").fetchall()
+    assert {i["item_name"] for i in items} == {"Kitchen Tongs", "Vinyl Record Player", "Kasa Smart Plug"}
+
+
+def test_parse_receipts_flags_receipt_if_still_incomplete_after_retry(db_with_receipt):
+    still_incomplete_response = {
+        "merchant_name": "Amazon.com",
+        "total": 59.29,
+        "subtotal": 55.93,
+        "tax": None,
+        "items_pass1": [{"name": "Kasa Smart Plug", "price": 13.96, "quantity": 1, "category": "Shopping"}],
+        "items_pass2": [{"name": "Kasa Smart Plug", "price": 13.96, "quantity": 1, "category": "Shopping"}],
+    }
+    with db_setup.get_connection() as conn:
+        conn.execute(
+            "UPDATE receipts SET ocr_text_pass1='x', ocr_text_pass2='y', "
+            "ocr_completed_at=CURRENT_TIMESTAMP"
+        )
+        conn.commit()
+
+    with patch(
+        "hungryhungry.process_llm.llm_client.chat_json", return_value=still_incomplete_response
+    ) as mock_chat_json:
+        with db_setup.get_connection() as conn:
+            processed, errors = process_llm.parse_receipts(conn)
+
+    assert mock_chat_json.call_count == 2
+    assert processed == 1  # still processed - partial data beats none
+    assert len(errors) == 1
+    assert "incomplete" in errors[0]
+
+    with db_setup.get_connection() as conn:
+        items = conn.execute("SELECT item_name FROM receipt_items").fetchall()
+    assert len(items) == 1  # whatever was extracted is still saved, not discarded
+
+
+def test_extraction_looks_incomplete_ignores_receipts_without_a_reported_subtotal(db_with_receipt):
+    # No "subtotal" key at all - nothing to validate against, must not
+    # false-positive and trigger a pointless retry.
+    assert process_llm._extraction_looks_incomplete({"items_pass1": [], "items_pass2": []}) is False
+
+
 def test_parse_receipts_adds_a_separate_tax_line_item(db_with_receipt):
     fake_response = {
         "merchant_name": "Trader Joe's",

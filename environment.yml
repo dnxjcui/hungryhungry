@@ -27,3 +27,4 @@ dependencies:
       - pillow-heif
       - pywebview
       - PyMuPDF
+      - streamlit-flow-component

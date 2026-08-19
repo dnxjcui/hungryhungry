@@ -7,6 +7,10 @@ import datetime as dt
 import pandas as pd
 import plotly.graph_objects as go
 import streamlit as st
+from streamlit_flow import elements as flow_elements
+from streamlit_flow import state as flow_state
+from streamlit_flow import streamlit_flow
+from streamlit_flow.layouts import TreeLayout
 
 from hungryhungry import analytics, categories
 from hungryhungry.db import db_setup
@@ -115,59 +119,95 @@ else:
 st.divider()
 st.subheader("Manage Categories")
 st.caption(
-    "Click a category to toggle it. Children sit indented beneath their "
-    "parent, pointing back to it with a tree connector. Deactivating a "
-    "parent deactivates all of its children too; reactivating it brings "
-    "back only the children it took down (one it had already deactivated "
-    "on its own stays off). Deactivating reassigns current transactions/"
-    "items to the immediate parent (or \"Other\" if top-level, or if the "
-    "parent is also being deactivated in the same click). Nothing is ever "
-    "deleted."
-)
-st.markdown(
-    "<style>div[data-testid='stButton'] button {border-radius: 999px; "
-    "padding: 0.25rem 1rem;}</style>",
-    unsafe_allow_html=True,
+    "Click a category node to toggle it. Deactivating a parent deactivates "
+    "all of its children too; reactivating it brings back only the "
+    "children it took down (one it had already deactivated on its own "
+    "stays off). Deactivating reassigns current transactions/items to the "
+    "immediate parent (or \"Other\" if top-level, or if the parent is also "
+    "being deactivated in the same click). Nothing is ever deleted."
 )
 
-management_tree = categories.get_category_tree(include_inactive=True)
-_CHIPS_PER_ROW = 6
+_ACTIVE_NODE_STYLE = {"backgroundColor": "#2a78d6", "color": "#ffffff", "border": "1px solid #2a78d6"}
+_INACTIVE_NODE_STYLE = {"backgroundColor": "transparent", "color": "#888888", "border": "1px dashed #888888"}
 
 
-def _render_chip(col, chip_id: int, name: str, is_active: bool, label: str) -> None:
-    if col.button(
-        label,
-        key=f"toggle_cat_{chip_id}",
-        type="primary" if is_active else "secondary",
-        width="content",
-    ):
-        result = categories.deactivate_category(chip_id) if is_active else categories.reactivate_category(chip_id)
-        st.session_state["category_toggle_result"] = (name, not is_active, result)
-        st.rerun()
-
-
-for parent in management_tree:
-    parent_col = st.columns([1, 11])[0]
-    icon = "●" if parent["is_active"] else "○"
-    _render_chip(parent_col, parent["id"], parent["name"], parent["is_active"], f"{icon} {parent['name']}")
-
-    children = parent["children"]
-    for row_start in range(0, len(children), _CHIPS_PER_ROW):
-        row_children = children[row_start : row_start + _CHIPS_PER_ROW]
-        _indent, *child_cols = st.columns([1] + [2] * len(row_children))
-        for i, child in enumerate(row_children):
-            is_last = (row_start + i) == len(children) - 1
-            connector = "└─" if is_last else "├─"
-            c_icon = "●" if child["is_active"] else "○"
-            _render_chip(
-                child_cols[i],
-                child["id"],
-                child["name"],
-                child["is_active"],
-                f"{connector} {c_icon} {child['name']}",
+def _build_category_flow_state() -> flow_state.StreamlitFlowState:
+    tree = categories.get_category_tree(include_inactive=True)
+    nodes = []
+    edges = []
+    for parent in tree:
+        nodes.append(
+            flow_elements.StreamlitFlowNode(
+                id=str(parent["id"]),
+                pos=(0, 0),
+                data={"content": parent["name"]},
+                source_position="bottom",
+                target_position="top",
+                selectable=True,
+                style=dict(_ACTIVE_NODE_STYLE if parent["is_active"] else _INACTIVE_NODE_STYLE),
             )
+        )
+        for child in parent["children"]:
+            nodes.append(
+                flow_elements.StreamlitFlowNode(
+                    id=str(child["id"]),
+                    pos=(0, 0),
+                    data={"content": child["name"]},
+                    source_position="bottom",
+                    target_position="top",
+                    selectable=True,
+                    style=dict(_ACTIVE_NODE_STYLE if child["is_active"] else _INACTIVE_NODE_STYLE),
+                )
+            )
+            edges.append(
+                flow_elements.StreamlitFlowEdge(
+                    f"{parent['id']}-{child['id']}", str(parent["id"]), str(child["id"])
+                )
+            )
+    return flow_state.StreamlitFlowState(nodes, edges)
 
-    st.write("")
+
+if "category_flow_state" not in st.session_state:
+    st.session_state["category_flow_state"] = _build_category_flow_state()
+
+new_flow_state = streamlit_flow(
+    "category_tree",
+    st.session_state["category_flow_state"],
+    layout=TreeLayout(direction="down", node_node_spacing=70),
+    fit_view=True,
+    get_node_on_click=True,
+    height=420,
+    # Matches the app's own dark theme background so this doesn't look like
+    # a bolted-on widget in its own visual world; minimap/watermark stay off
+    # (minimap defaults off already) to keep the chrome minimal.
+    style={"backgroundColor": "#0e1117"},
+    show_minimap=False,
+    hide_watermark=True,
+)
+st.session_state["category_flow_state"] = new_flow_state
+
+clicked_id = new_flow_state.selected_id
+# Keyed on the state's own timestamp (bumped by the component on every
+# interaction), not just the clicked id - re-clicking the SAME node twice in
+# a row would otherwise be indistinguishable from "already handled this
+# click" if selecting toggles the same id on and off.
+if clicked_id and new_flow_state.timestamp != st.session_state.get("category_flow_last_ts"):
+    st.session_state["category_flow_last_ts"] = new_flow_state.timestamp
+    category_id = int(clicked_id)
+    with db_setup.get_connection() as conn:
+        row = conn.execute(
+            "SELECT name, is_active FROM categories WHERE id = ?", (category_id,)
+        ).fetchone()
+    if row is not None:
+        is_active = bool(row["is_active"])
+        result = (
+            categories.deactivate_category(category_id)
+            if is_active
+            else categories.reactivate_category(category_id)
+        )
+        st.session_state["category_toggle_result"] = (row["name"], not is_active, result)
+        st.session_state["category_flow_state"] = _build_category_flow_state()
+        st.rerun()
 
 if "add_category_result" in st.session_state:
     added_name, error = st.session_state.pop("add_category_result")

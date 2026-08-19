@@ -146,12 +146,28 @@ explanation:
 """
 
 
-def _build_receipt_parse_prompt() -> str:
+def _build_receipt_parse_prompt(*, emphasize_completeness: bool = False) -> str:
+    completeness_warning = ""
+    if emphasize_completeness:
+        completeness_warning = """
+A PREVIOUS ATTEMPT AT THIS EXACT RECEIPT MISSED ITEMS - the items it
+extracted didn't add up to the receipt's own subtotal, meaning at least one
+real item was skipped. Re-read the ENTIRE text from top to bottom before
+answering. Do not stop after the first few items just because they look
+like a complete order - a receipt can and often does have many line items,
+including ones separated by shipping/seller info or page breaks in between.
+"""
     return f"""You will be given two independent OCR text extractions (pass 1
 and pass 2) of the same physical paper receipt. They may disagree in places
 due to OCR errors - do not try to reconcile them, parse EACH pass
 independently into its own list of line items.
 
+IMPORTANT - extract EVERY line item that was actually purchased, however
+many there are. Read the entire text before responding; do not stop early
+or summarize/collapse multiple items into one just because a receipt is
+long. Missing an item is a real bug that silently under-counts the user's
+spending - when in doubt, include a line rather than drop it.
+{completeness_warning}
 IMPORTANT - item prices must always be the PRE-TAX price printed next to
 each item (the sticker/menu price), in BOTH passes, even if the receipt's
 final total includes tax. Do not distribute or add tax into any item's
@@ -173,17 +189,22 @@ explanation:
 {{
   "merchant_name": "<string>",
   "total": <number>,
+  "subtotal": <number or null>,
   "tax": <number or null>,
   "items_pass1": [{{"name": "<string>", "price": <number>, "quantity": <integer>, "category": "<string>"}}, ...],
   "items_pass2": [{{"name": "<string>", "price": <number>, "quantity": <integer>, "category": "<string>"}}, ...]
 }}
 "total" is the final amount actually paid (tax included, if the receipt
-shows one). "tax" is the tax amount printed on the receipt (e.g. on a
-"Tax" or "Sales Tax" line), or null if the receipt shows no tax. Only
-include actually purchased line items in items_pass1/items_pass2 - exclude
-subtotal/tax/total lines from those arrays (tax is reported once via the
-"tax" field, not as a line item). If a pass's text is empty or unreadable,
-return an empty list for that pass.
+shows one). "subtotal" is the pre-tax sum of all items as printed on the
+receipt (e.g. an "Item(s) Subtotal" or "Subtotal" line), or null if the
+receipt doesn't show one - used to sanity-check that every item was
+actually extracted, so report it whenever it's printed. "tax" is the tax
+amount printed on the receipt (e.g. on a "Tax" or "Sales Tax" line), or
+null if the receipt shows no tax. Only include actually purchased line
+items in items_pass1/items_pass2 - exclude subtotal/tax/total lines from
+those arrays (tax is reported once via the "tax" field, not as a line
+item). If a pass's text is empty or unreadable, return an empty list for
+that pass.
 """
 
 
@@ -526,6 +547,39 @@ def _check_duplicate_receipt(conn, receipt_id: int, merchant_name: str | None, d
     return None
 
 
+def _items_sum(items: list[dict]) -> float:
+    total = 0.0
+    for item in items:
+        price = _coerce_float(item.get("price")) if isinstance(item, dict) else None
+        if price is None:
+            continue
+        quantity = (item.get("quantity") or 1) if isinstance(item, dict) else 1
+        total += price * quantity
+    return total
+
+
+def _extraction_looks_incomplete(response: dict) -> bool:
+    """True if the response's own reported subtotal isn't covered by the
+    items it actually extracted - a strong signal the model stopped early
+    rather than a real, small rounding difference. Confirmed by a real
+    case: a 3-item Amazon receipt where only 1 item was extracted, missing
+    ~$36 of a ~$56 subtotal, despite the OCR text clearly containing all
+    three."""
+    subtotal = _coerce_float(response.get("subtotal"))
+    if subtotal is None or subtotal <= 0:
+        return False  # nothing printed to validate against
+
+    covered = max(
+        _items_sum(response.get("items_pass1", [])), _items_sum(response.get("items_pass2", []))
+    )
+    # Generous tolerance (10% or $2, whichever is larger) - this is an
+    # "did we obviously miss something" check, not a precise
+    # reconciliation; rounding/quantity-formatting shouldn't trigger a
+    # retry over a genuine, small OCR discrepancy.
+    tolerance = max(2.0, subtotal * 0.1)
+    return covered < subtotal - tolerance
+
+
 def parse_receipts(conn) -> tuple[int, list[str]]:
     processed = 0
     errors: list[str] = []
@@ -536,6 +590,7 @@ def parse_receipts(conn) -> tuple[int, list[str]]:
     ).fetchall()
 
     system_prompt = _build_receipt_parse_prompt()
+    retry_system_prompt = _build_receipt_parse_prompt(emphasize_completeness=True)
     for row in rows:
         user_prompt = json.dumps(
             {"pass1_text": row["ocr_text_pass1"] or "", "pass2_text": row["ocr_text_pass2"] or ""}
@@ -547,6 +602,31 @@ def parse_receipts(conn) -> tuple[int, list[str]]:
             logger.error(msg)
             errors.append(msg)
             continue
+
+        if _extraction_looks_incomplete(response):
+            logger.warning(
+                f"Receipt {row['id']}: extracted items don't cover the reported subtotal, "
+                "retrying once with a stronger prompt"
+            )
+            try:
+                retry_response = llm_client.chat_json(retry_system_prompt, user_prompt)
+            except LLMJSONError:
+                retry_response = None  # keep the original - not worth losing the receipt over a failed retry
+            if retry_response is not None:
+                original_covered = max(
+                    _items_sum(response.get("items_pass1", [])), _items_sum(response.get("items_pass2", []))
+                )
+                retry_covered = max(
+                    _items_sum(retry_response.get("items_pass1", [])),
+                    _items_sum(retry_response.get("items_pass2", [])),
+                )
+                if retry_covered > original_covered:
+                    response = retry_response
+                if _extraction_looks_incomplete(response):
+                    errors.append(
+                        f"Receipt {row['id']}: item extraction may still be incomplete after retry - "
+                        "worth reviewing manually against the original receipt"
+                    )
 
         aligned = _align_items(response.get("items_pass1", []), response.get("items_pass2", []))
         has_discrepancy = False
