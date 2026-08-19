@@ -1,15 +1,17 @@
 """Streamlit entry point (Overview page).
 
-Shows linked accounts/balances and a Sync Now control so linking can
-actually be verified - full net-worth/spend charts are still Phase 6, once
-analytics.py exists. Adding/removing linked institutions lives on the
-Add an Account page (pages/5_Link_Bank.py), not here.
+Shows linked accounts/balances, a Sync Now control, and a Categorize Now
+control (runs the same LLM batch the nightly wake window runs, on demand -
+no need to wait for that window just to test/iterate). Adding/removing
+linked institutions lives on the Add an Account page (pages/5_Link_Bank.py).
 """
 
 import pandas as pd
 import streamlit as st
 
+from hungryhungry import analytics
 from hungryhungry.db import db_setup
+from hungryhungry.process_llm import run_batch
 from hungryhungry.sync_plaid import run_sync
 
 st.set_page_config(page_title="HungryHungry", layout="wide")
@@ -17,9 +19,9 @@ st.set_page_config(page_title="HungryHungry", layout="wide")
 st.title("HungryHungry")
 st.caption("Local personal finance dashboard")
 
-col1, col2 = st.columns([1, 5])
+col1, col2, col3 = st.columns([1, 1, 4])
 with col1:
-    if st.button("Sync Now", type="primary"):
+    if st.button("Sync Now", type="primary", width="stretch"):
         with st.spinner("Syncing with Plaid..."):
             summary = run_sync()
         if summary.errors:
@@ -28,6 +30,18 @@ with col1:
             st.success(
                 f"Synced {summary.items_synced} institution(s), "
                 f"{summary.transactions_added} new transaction(s)."
+            )
+with col2:
+    if st.button("Categorize Now", width="stretch"):
+        with st.spinner("Running the LLM batch (categorize, OCR, parse, match)..."):
+            summary = run_batch()
+        if summary.errors:
+            st.warning(f"Ran with {len(summary.errors)} issue(s): {'; '.join(summary.errors)}")
+        else:
+            st.success(
+                f"Categorized {summary.transactions_categorized} transaction(s), "
+                f"OCR'd {summary.receipts_ocrd}, parsed {summary.receipts_parsed}, "
+                f"matched {summary.receipts_matched} receipt(s)."
             )
 
 with db_setup.get_connection() as conn:
@@ -51,11 +65,9 @@ else:
     if last_sync:
         st.caption(f"Last synced: {last_sync['last_synced_at']} ({last_sync['institution_name']})")
 
-    net_worth = sum(
-        (a["current_balance"] or 0) * (-1 if a["type"] in ("credit", "loan") else 1)
-        for a in accounts
-    )
-    st.metric("Net worth", f"${net_worth:,.2f}")
+    m1, m2 = st.columns(2)
+    m1.metric("Net worth", f"${analytics.get_net_worth():,.2f}")
+    m2.metric("Month-to-date spend", f"${analytics.get_mtd_spend():,.2f}")
 
     df = pd.DataFrame(
         [
@@ -82,7 +94,7 @@ else:
 
 st.divider()
 st.caption(
-    "Trends / Projections / Categorization / Receipts review are still "
-    "under construction (Phase 6). Manage or remove linked institutions "
-    "from the **Add an Account** page."
+    "See **Trends**, **Projections**, and **Categorization** in the sidebar "
+    "for charts, and **Receipts** to upload/review receipts. Manage or "
+    "remove linked institutions from **Add an Account**."
 )

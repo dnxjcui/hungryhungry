@@ -54,6 +54,40 @@ def _wait_until_stable(path: Path) -> bool:
     return True
 
 
+def _pick_dest_path(original_name: str) -> Path:
+    config.RECEIPTS_DATA_DIR.mkdir(parents=True, exist_ok=True)
+    timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    dest_path = config.RECEIPTS_DATA_DIR / f"{timestamp}_{original_name}"
+    while dest_path.exists():  # avoid collisions within the same second
+        dest_path = dest_path.with_name(f"{dest_path.stem}_1{dest_path.suffix}")
+    return dest_path
+
+
+def _insert_receipt_row(dest_path: Path, date: str, date_source: str) -> int:
+    with db_setup.get_connection() as conn:
+        cursor = conn.execute(
+            "INSERT INTO receipts (image_path, date, date_source) VALUES (?, ?, ?)",
+            (str(dest_path), date, date_source),
+        )
+        conn.commit()
+        return cursor.lastrowid
+
+
+def register_receipt_bytes(original_filename: str, data: bytes) -> int:
+    """Used by the Streamlit manual upload button (pages/4_Receipts.py). The
+    bytes are already fully in hand, so - unlike register_receipt() below,
+    used for files arriving via HFS - there's no need to wait for a stable
+    file size."""
+    if not _is_image(Path(original_filename)):
+        raise ValueError(f"Not a supported image type: {original_filename}")
+
+    dest_path = _pick_dest_path(original_filename)
+    dest_path.write_bytes(data)
+    receipt_id = _insert_receipt_row(dest_path, datetime.now().date().isoformat(), "user")
+    logger.info(f"Registered manually uploaded receipt {receipt_id}: {dest_path}")
+    return receipt_id
+
+
 def register_receipt(source_path: Path) -> int | None:
     """Copies source_path into data/receipts/ and inserts a receipts row.
     Returns the new receipt id, or None if it was already registered
@@ -64,23 +98,11 @@ def register_receipt(source_path: Path) -> int | None:
         logger.warning(f"{source_path} disappeared before stabilizing, skipping")
         return None
 
-    config.RECEIPTS_DATA_DIR.mkdir(parents=True, exist_ok=True)
-    timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-    dest_path = config.RECEIPTS_DATA_DIR / f"{timestamp}_{source_path.name}"
-    while dest_path.exists():  # avoid collisions within the same second
-        dest_path = dest_path.with_name(f"{dest_path.stem}_1{dest_path.suffix}")
-
+    dest_path = _pick_dest_path(source_path.name)
     shutil.copy2(source_path, dest_path)
 
     file_mtime = datetime.fromtimestamp(source_path.stat().st_mtime).date().isoformat()
-
-    with db_setup.get_connection() as conn:
-        cursor = conn.execute(
-            "INSERT INTO receipts (image_path, date, date_source) VALUES (?, ?, ?)",
-            (str(dest_path), file_mtime, "file_mtime"),
-        )
-        conn.commit()
-        receipt_id = cursor.lastrowid
+    receipt_id = _insert_receipt_row(dest_path, file_mtime, "file_mtime")
 
     logger.info(f"Registered receipt {receipt_id}: {source_path.name} -> {dest_path}")
     return receipt_id

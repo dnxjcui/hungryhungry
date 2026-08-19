@@ -44,6 +44,25 @@ def test_register_receipt_copies_file_and_inserts_row(isolated_env):
     assert dest_path.name.endswith("receipt1.jpg")
 
 
+def test_register_receipt_bytes_writes_file_and_inserts_row(isolated_env):
+    receipt_id = receipt_watcher.register_receipt_bytes("upload.png", b"fake png bytes")
+
+    with db_setup.get_connection() as conn:
+        row = conn.execute("SELECT * FROM receipts WHERE id = ?", (receipt_id,)).fetchone()
+
+    assert row is not None
+    assert row["date_source"] == "user"
+    dest_path = Path(row["image_path"])
+    assert dest_path.exists()
+    assert dest_path.read_bytes() == b"fake png bytes"
+    assert dest_path.name.endswith("upload.png")
+
+
+def test_register_receipt_bytes_rejects_non_image_filenames(isolated_env):
+    with pytest.raises(ValueError):
+        receipt_watcher.register_receipt_bytes("notes.txt", b"not an image")
+
+
 def test_register_receipt_ignores_non_image_files(isolated_env):
     source = isolated_env / "notes.txt"
     source.write_text("not an image")
