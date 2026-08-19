@@ -26,12 +26,14 @@ See [docs/architecture.md](docs/architecture.md) for the full design, and
    ```
    python -m hungryhungry.db.db_setup
    ```
-5. Run the dashboard:
+5. Run both local dev servers (dashboard + the Plaid Link helper needed for
+   linking banks):
    ```
-   streamlit run src/hungryhungry/app.py
+   bash scripts/run_dev_servers.sh
    ```
-   or double-click the desktop shortcut created by
-   `scripts/create_desktop_shortcut.ps1`.
+   Ctrl+C stops both. Once at least one institution is linked, the dashboard
+   alone can be launched via the desktop shortcut created by
+   `scripts/create_desktop_shortcut.ps1` (Phase 6).
 
 For the nightly wake/sync/process automation and the receipt-upload setup
 (HFS + Tailscale), see [docs/windows_wake_sleep.md](docs/windows_wake_sleep.md)

@@ -7,6 +7,7 @@ module imports values from here rather than calling os.environ directly.
 from __future__ import annotations
 
 import os
+import re
 from pathlib import Path
 
 from dotenv import load_dotenv
@@ -36,13 +37,16 @@ PLAID_CLIENT_ID = _get("PLAID_CLIENT_ID")
 PLAID_SECRET = _get("PLAID_SECRET")
 PLAID_ENV = _get("PLAID_ENV", "development")
 
-# Institution nickname -> env var holding that institution's access token.
-# Extend this as new institutions are linked via the Link Bank page.
-PLAID_ACCESS_TOKEN_ENV_VARS = {
-    "bofa": "PLAID_ACCESS_TOKEN_BOFA",
-    "chase": "PLAID_ACCESS_TOKEN_CHASE",
-    "fidelity": "PLAID_ACCESS_TOKEN_FIDELITY",
-}
+
+def env_var_for_institution(institution_name: str) -> str:
+    """Deterministically derives a .env var name from any institution name,
+    e.g. "Bank of America" -> "PLAID_ACCESS_TOKEN_BANK_OF_AMERICA". Not
+    limited to a fixed list of banks - any institution Plaid Link supports
+    can be linked via the Link Bank page."""
+    slug = re.sub(r"[^A-Za-z0-9]+", "_", institution_name.strip()).strip("_").upper()
+    if not slug:
+        raise ValueError("institution_name must contain at least one alphanumeric character")
+    return f"PLAID_ACCESS_TOKEN_{slug}"
 
 # --- Ollama ---
 OLLAMA_BASE_URL = _get("OLLAMA_BASE_URL", "http://localhost:11434/v1")
