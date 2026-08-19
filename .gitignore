@@ -17,6 +17,7 @@ __pycache__/
 .eggs/
 build/
 dist/
+.pytest_cache/
 
 # Conda / venv
 .venv/
