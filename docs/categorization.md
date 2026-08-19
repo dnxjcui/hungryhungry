@@ -52,11 +52,14 @@ category, not a guessed-at child).
 ### Deactivating categories (not deleting)
 
 There's no hard delete - only `categories.deactivate_category()` /
-`reactivate_category()`, toggled per-category (parent and child both toggle
-independently; a parent's active/inactive state has no effect on its
-children) from the Categorization page's Manage Categories list.
+`reactivate_category()`, toggled per-category from the Categorization page's
+Manage Categories chip tree - each top-level category's chip sits above its
+children's chips, indented and pointing back to it with a tree connector
+(├─/└─).
 
-Deactivating a category:
+**Deactivating a parent cascades to all of its active children** (per
+explicit request - a parent's chip taking down its children rather than
+leaving them independently on). Deactivating a category (parent or child):
 
 1. Hides it from every pick-list going forward - the categorization prompt,
    the receipt-parse prompt, the suggestion prompt's "existing top-level
@@ -67,30 +70,55 @@ Deactivating a category:
 2. Reassigns every **current** row carrying that exact category name -
    across `transactions.llm_category`, `receipt_items.category`, and
    `merchant_category_rules.category` - to its immediate parent, or to
-   "Other" if it has none (a top-level category, or a category that's
-   already lost its parent). This is a deliberate, explicit exception to
+   "Other" if it has none (a top-level category, a category that's already
+   lost its parent, **or a category whose parent is being deactivated in
+   this same cascade** - reassigning a child's usages into a parent that's
+   about to be hidden too would defeat the point, so that case also falls
+   through straight to "Other"). This is a deliberate, explicit exception to
    "historical data is never touched by a category change" - the user asked
-   for exactly this behavior, so it only applies to the one category being
+   for exactly this behavior, so it only applies to the category(ies) being
    deactivated, not as a side effect of any other action.
 3. Records the event and every row it touched in `category_deactivations` /
-   `category_deactivation_rows`, so reactivating can undo precisely this.
+   `category_deactivation_rows`, so reactivating can undo precisely this -
+   including which children got taken down as part of THIS deactivation
+   specifically, via `category_deactivations.caused_by_deactivation_id`
+   (self-referencing: a cascaded child's own deactivation event points back
+   at the parent's).
+4. Recurses into every still-active child (`deactivate_category` calls
+   itself per child, each getting its own deactivation event with
+   `caused_by_deactivation_id` set to the parent's). A child that's already
+   independently inactive when the parent deactivates is left alone - no
+   new event is created for it, so it's never attributed to the parent.
 
 Reactivating a category finds its most recent un-reverted deactivation and,
 for each row it reassigned, reverts it back to the category's name - **but
 only if that row's category still equals what the deactivation set it to**.
 If the user manually recategorized that row again in the meantime (moved it
-somewhere else entirely, or deactivated its new parent too), reactivation
-leaves it alone rather than clobbering a later, more specific choice.
-Deactivate/reactivate cycles stack correctly - each deactivation gets its
-own event row, and reactivation only ever reverts the latest un-reverted
-one, so toggling a category off and on repeatedly can't cross-contaminate
-what it reverts.
+somewhere else entirely), reactivation leaves it alone rather than
+clobbering a later, more specific choice. It then recurses into every child
+whose deactivation was *caused by* this one (via
+`caused_by_deactivation_id`) and reactivates those too - a child that was
+already independently inactive before the parent's deactivation (unrelated
+to it) is never resurrected, since no event ties it back to the parent's.
+Deactivate/reactivate cycles stack correctly at every level - each
+deactivation gets its own event row, and reactivation only ever reverts the
+latest un-reverted one for that specific category, so toggling on and off
+repeatedly can't cross-contaminate what it reverts.
 
-A deactivated top-level category's children that are still active have no
-usable group label to render under in the categorization/receipt-parse
-prompts - `process_llm._render_category_tree_for_prompt()` lists them as
-standalone entries in that case, rather than dropping them or nesting them
-under a parent name that's no longer a valid target.
+Because deactivating a parent normally cascades to its children, an active
+child under an inactive parent is rare but still possible (e.g. the child
+was reactivated on its own afterward, independent of the parent). When it
+happens, that child has no usable group label to render under in the
+categorization/receipt-parse prompts -
+`process_llm._render_category_tree_for_prompt()` lists it as a standalone
+entry in that case, rather than dropping it or nesting it under a parent
+name that's no longer a valid pick-list target.
+
+Implementation note: each recursive call opens and commits its own database
+connection before recursing further, rather than nesting writes inside one
+open transaction - SQLite only allows one writer at a time, so recursing
+while the outer connection's transaction is still open would deadlock
+against the child's own commit.
 
 The fallback category itself ("Other") can't be deactivated -
 `deactivate_category` raises rather than leaving the whole reassignment

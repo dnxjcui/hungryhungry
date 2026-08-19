@@ -56,7 +56,12 @@ every `init_db()` call - never a manual migration step. See
   "deactivate this category" event, plus one row per transaction/
   receipt_item/merchant_category_rules row it reassigned - lets reactivating
   a category undo exactly what that specific deactivation changed, even
-  across repeated deactivate/reactivate cycles. See `docs/categorization.md`.
+  across repeated deactivate/reactivate cycles.
+  `category_deactivations.caused_by_deactivation_id` self-references another
+  row in the same table when this deactivation happened as a cascade from a
+  parent category being deactivated (NULL for a direct/manual one) - lets
+  reactivating the parent bring back exactly the children it took down. See
+  `docs/categorization.md`.
 - `merchant_category_rules` — one row per merchant the user has explicitly
   assigned a category to; applied retroactively and automatically to future
   transactions. See `docs/categorization.md`.

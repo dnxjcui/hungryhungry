@@ -214,6 +214,81 @@ def test_deactivate_then_reactivate_cycle_twice_only_reverts_latest(db):
     assert txn["llm_category"] == "Groceries"
 
 
+def test_deactivate_parent_cascades_to_active_children(db):
+    food_id = _category_id("Food")
+
+    result = categories.deactivate_category(food_id)
+
+    assert result["cascaded_children"] == 2  # Groceries, Dining
+    tree = categories.get_category_tree(include_inactive=True)
+    food = next(c for c in tree if c["name"] == "Food")
+    assert food["is_active"] is False
+    assert all(not c["is_active"] for c in food["children"])
+
+
+def test_deactivate_parent_reassigns_own_and_childrens_usages_to_other_not_to_parent(db):
+    with db_setup.get_connection() as conn:
+        conn.execute("INSERT INTO accounts (name, type) VALUES ('Checking', 'checking')")
+        conn.execute(
+            "INSERT INTO transactions (account_id, date, raw_name, amount, llm_category) VALUES "
+            "(1, '2026-08-15', 'A', 10.0, 'Food'), "
+            "(1, '2026-08-15', 'B', 20.0, 'Groceries'), "
+            "(1, '2026-08-15', 'C', 30.0, 'Dining')"
+        )
+        conn.commit()
+    food_id = _category_id("Food")
+
+    result = categories.deactivate_category(food_id)
+
+    assert result["reassigned_to"] == "Other"
+    assert result["transactions"] == 3  # Food's own row + both children's rows
+    with db_setup.get_connection() as conn:
+        categories_used = {
+            r["llm_category"] for r in conn.execute("SELECT llm_category FROM transactions").fetchall()
+        }
+    # Everything lands on "Other", never on "Food" - Food is inactive too,
+    # so reassigning a child's usages into it would leave them pointed at
+    # a category that's also hidden from every pick-list.
+    assert categories_used == {"Other"}
+
+
+def test_reactivate_parent_cascades_back_only_the_children_it_deactivated(db):
+    dining_id = _category_id("Dining")
+    categories.deactivate_category(dining_id)  # independently inactive beforehand
+    food_id = _category_id("Food")
+    categories.deactivate_category(food_id)  # cascades to Groceries only (Dining already inactive)
+
+    result = categories.reactivate_category(food_id)
+
+    assert result["cascaded_children"] == 1  # only Groceries
+    tree = categories.get_category_tree(include_inactive=True)
+    food = next(c for c in tree if c["name"] == "Food")
+    assert food["is_active"] is True
+    groceries = next(c for c in food["children"] if c["name"] == "Groceries")
+    dining = next(c for c in food["children"] if c["name"] == "Dining")
+    assert groceries["is_active"] is True  # cascaded back
+    assert dining["is_active"] is False  # was independently inactive, stays inactive
+
+
+def test_reactivate_parent_reverts_childrens_reassigned_rows_too(db):
+    with db_setup.get_connection() as conn:
+        conn.execute("INSERT INTO accounts (name, type) VALUES ('Checking', 'checking')")
+        conn.execute(
+            "INSERT INTO transactions (account_id, date, raw_name, amount, llm_category) "
+            "VALUES (1, '2026-08-15', 'B', 20.0, 'Groceries')"
+        )
+        conn.commit()
+    food_id = _category_id("Food")
+    categories.deactivate_category(food_id)
+
+    result = categories.reactivate_category(food_id)
+
+    assert result["reverted"] == 1  # Food itself had nothing to revert; Groceries' row does
+    with db_setup.get_connection() as conn:
+        txn = conn.execute("SELECT llm_category FROM transactions").fetchone()
+    assert txn["llm_category"] == "Groceries"
+
+
 def test_get_top_level_ancestor_for_child_returns_parent(db):
     assert categories.get_top_level_ancestor("Groceries") == "Food"
 

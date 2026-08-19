@@ -36,11 +36,18 @@ CREATE TABLE IF NOT EXISTS categories (
 -- reactivation can revert exactly what this specific event changed - even
 -- across repeated deactivate/reactivate cycles, since each cycle gets its
 -- own row and reactivation only ever reverts the latest un-reverted one.
+-- caused_by_deactivation_id: set when this deactivation happened as a
+-- CASCADE from a parent being deactivated (not a direct user action on this
+-- category itself) - NULL for a direct/manual deactivation. Lets
+-- reactivating the parent find and reactivate exactly the children it
+-- cascaded to, without resurrecting a child that was already independently
+-- inactive beforehand for its own unrelated reason.
 CREATE TABLE IF NOT EXISTS category_deactivations (
     id INTEGER PRIMARY KEY,
     category_id INTEGER NOT NULL REFERENCES categories(id),
     category_name TEXT NOT NULL,
     reassigned_to TEXT NOT NULL,
+    caused_by_deactivation_id INTEGER REFERENCES category_deactivations(id),
     deactivated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
     reverted_at TIMESTAMP
 );

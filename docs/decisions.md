@@ -271,3 +271,57 @@ Categories UI prompted the first round.
   rather than `st.session_state`, since Streamlit's dashboard is one
   long-lived process serving every page - no IPC needed, unlike
   `native_app.py`. See `docs/architecture.md`.
+
+## 2026-08-19 — Real crashes from a small model's LLM output, then two UI reworks
+
+The native app crashed twice during a real batch run processing 18 uploaded
+receipts - genuine bugs, not hypothetical, found from the actual run log:
+
+1. `response.get(...)` raised `AttributeError: 'list' object has no
+   attribute 'get'` - `qwen2.5:3b` sometimes returns a syntactically valid
+   JSON **array** instead of the object shape every prompt asks for (e.g.
+   just the items list, forgetting the wrapper object). `json.loads()`
+   happily parses that, so nothing caught it before a caller's `.get()`
+   blew up. Fixed at the source: `llm_client.chat_json()` now validates the
+   parsed JSON is a `dict` and retries (same path as malformed JSON) if not,
+   so no caller can ever receive a shape it didn't ask for.
+2. `abs(candidate["llm_receipt_total"] - total)` raised `TypeError:
+   unsupported operand type(s) for -: 'float' and 'str'` - the model
+   sometimes reports a number as a JSON string (e.g. `"$12.99"`), which
+   SQLite's `REAL` column affinity only converts automatically if it's an
+   unambiguous numeric literal; anything else is stored as TEXT verbatim.
+   Fixed with a new `process_llm._coerce_float()` helper applied everywhere
+   an LLM-reported number (item price, receipt total, tax) gets stored or
+   compared, including defensively at the read site in
+   `_check_duplicate_receipt` in case a row written before this fix still
+   holds a bad value - a single old bad value must never crash the whole
+   batch.
+
+Separately, two UI pieces shipped in the previous pass didn't hold up under
+real use, both reported with a screenshot:
+
+- **Manage Categories's chip grid wasn't actually a tree** - chips wrapped
+  through a flat 6-per-row grid, so a parent and its children could end up
+  visually unrelated. Reworked into a real per-parent grouping: each
+  top-level chip renders alone, its children's chips render indented
+  immediately beneath it with a tree connector (├─/└─) pointing back to it.
+  Along with this, **deactivating a parent now cascades to deactivate all
+  of its active children** (previously each category toggled fully
+  independently) - required extending the tracking mechanism with
+  `category_deactivations.caused_by_deactivation_id` (self-referencing) so
+  reactivating the parent brings back exactly the children it took down,
+  never a child that was already independently inactive for its own
+  unrelated reason. Each recursive deactivate/reactivate call commits and
+  closes its own connection before recursing further - SQLite only allows
+  one writer at a time, so nesting writes inside one open transaction while
+  recursing would have deadlocked against the child's own commit.
+- **All Receipts lost its real table alignment** - the prior expander-per-
+  receipt design didn't keep columns aligned, and a follow-up attempt using
+  `st.dataframe` row-selection to reveal a detail panel elsewhere on the
+  page didn't read as an actual per-row expand control. `st.dataframe` is a
+  fixed-height grid widget with no way to expand one row's height to show
+  nested content, so the fix hand-rolls the table with `st.columns` - the
+  same column-width ratios for the header and every row keep it genuinely
+  aligned, with a real ▶/▼ button in the last column per row that expands
+  the itemized breakdown (plus Remove/Reprocess/Restore) directly beneath
+  that specific row, tracked in `st.session_state`.

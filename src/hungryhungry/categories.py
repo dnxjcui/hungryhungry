@@ -165,17 +165,23 @@ _REASSIGNABLE_TABLES = {
 }
 
 
-def deactivate_category(category_id: int) -> dict:
-    """Deactivates a single category (parent OR child - each is toggled
-    independently, a parent staying active/inactive has no effect on its
-    children). Every current usage of this exact category name - in
-    transactions, receipt_items, and merchant_category_rules - is reassigned
-    to its immediate parent, or to FALLBACK_CATEGORY ("Other") if it has none
-    (per explicit request: "it should automatically get sorted into its
-    immediate upper-level category, or misc if there is none"). Every
-    reassigned row is recorded in category_deactivation_rows so
-    reactivate_category() can undo exactly this event later, even across
-    repeated deactivate/reactivate cycles."""
+def deactivate_category(category_id: int, _caused_by: int | None = None) -> dict:
+    """Deactivates a single category AND, recursively, every active child it
+    has - per explicit request, disabling a parent disables its children
+    too, rather than leaving them independently active. Every current usage
+    of this exact category name - in transactions, receipt_items, and
+    merchant_category_rules - is reassigned to its immediate parent (or
+    FALLBACK_CATEGORY "Other" if it has none, OR if that parent is itself
+    being deactivated in this same cascade - reassigning into a category
+    that's about to be hidden from every pick-list too would defeat the
+    point). Every reassigned row is recorded in category_deactivation_rows,
+    and every cascaded child's own deactivation event is linked back via
+    caused_by_deactivation_id, so reactivate_category() can undo exactly
+    this event (and only the children it caused) later, even across
+    repeated deactivate/reactivate cycles.
+
+    `_caused_by` is internal - set only by this function's own recursive
+    cascade call, never pass it directly."""
     with db_setup.get_connection() as conn:
         row = conn.execute(
             "SELECT id, name, parent_id, is_active FROM categories WHERE id = ?",
@@ -193,16 +199,16 @@ def deactivate_category(category_id: int) -> dict:
 
         if row["parent_id"] is not None:
             parent = conn.execute(
-                "SELECT name FROM categories WHERE id = ?", (row["parent_id"],)
+                "SELECT name, is_active FROM categories WHERE id = ?", (row["parent_id"],)
             ).fetchone()
-            reassigned_to = parent["name"] if parent else FALLBACK_CATEGORY
+            reassigned_to = parent["name"] if parent and parent["is_active"] else FALLBACK_CATEGORY
         else:
             reassigned_to = FALLBACK_CATEGORY
 
         cursor = conn.execute(
-            "INSERT INTO category_deactivations (category_id, category_name, reassigned_to) "
-            "VALUES (?, ?, ?)",
-            (category_id, row["name"], reassigned_to),
+            "INSERT INTO category_deactivations (category_id, category_name, reassigned_to, "
+            "caused_by_deactivation_id) VALUES (?, ?, ?, ?)",
+            (category_id, row["name"], reassigned_to, _caused_by),
         )
         deactivation_id = cursor.lastrowid
 
@@ -225,8 +231,33 @@ def deactivate_category(category_id: int) -> dict:
             counts[table] = len(matching_rows)
 
         conn.execute("UPDATE categories SET is_active = 0 WHERE id = ?", (category_id,))
+
+        child_ids = [
+            r["id"]
+            for r in conn.execute(
+                "SELECT id FROM categories WHERE parent_id = ? AND is_active = 1", (category_id,)
+            ).fetchall()
+        ]
+
+        # Commit and close this connection BEFORE recursing - the cascade
+        # call below opens its own connection and writes, and SQLite only
+        # allows one writer at a time; recursing while this transaction is
+        # still open would deadlock against the child's own commit.
         conn.commit()
-        return {"reassigned_to": reassigned_to, **counts}
+
+    cascaded_count = 0
+    for child_id in child_ids:
+        try:
+            child_result = deactivate_category(child_id, _caused_by=deactivation_id)
+        except ValueError:
+            # e.g. a child literally named "Other" - skip it rather than
+            # fail the parent's own deactivation over one odd child.
+            continue
+        cascaded_count += 1 + child_result.get("cascaded_children", 0)
+        for key in _REASSIGNABLE_TABLES:
+            counts[key] = counts.get(key, 0) + child_result.get(key, 0)
+
+    return {"reassigned_to": reassigned_to, "cascaded_children": cascaded_count, **counts}
 
 
 def reactivate_category(category_id: int) -> dict:
@@ -234,7 +265,11 @@ def reactivate_category(category_id: int) -> dict:
     every row it reassigned is set back to this category's name, UNLESS that
     row's category has since been changed again to something other than the
     reassignment target (a later manual recategorization is never
-    clobbered)."""
+    clobbered). Also recursively reactivates every child that got
+    deactivated AS PART OF THIS category's own deactivation (tracked via
+    caused_by_deactivation_id) - but never a child that was independently
+    inactive for its own unrelated reason before this deactivation, or that
+    the user has separately kept off since."""
     with db_setup.get_connection() as conn:
         row = conn.execute(
             "SELECT id, name, is_active FROM categories WHERE id = ?", (category_id,)
@@ -253,10 +288,12 @@ def reactivate_category(category_id: int) -> dict:
 
         reverted = 0
         skipped = 0
+        deactivation_id = None
         if deactivation is not None:
+            deactivation_id = deactivation["id"]
             tracked_rows = conn.execute(
                 "SELECT table_name, row_id FROM category_deactivation_rows WHERE deactivation_id = ?",
-                (deactivation["id"],),
+                (deactivation_id,),
             ).fetchall()
             for tracked in tracked_rows:
                 table = tracked["table_name"]
@@ -276,12 +313,34 @@ def reactivate_category(category_id: int) -> dict:
                     skipped += 1  # changed again since deactivation - leave it alone
             conn.execute(
                 "UPDATE category_deactivations SET reverted_at = CURRENT_TIMESTAMP WHERE id = ?",
-                (deactivation["id"],),
+                (deactivation_id,),
             )
 
         conn.execute("UPDATE categories SET is_active = 1 WHERE id = ?", (category_id,))
+
+        cascaded_child_ids = []
+        if deactivation_id is not None:
+            cascaded_child_ids = [
+                r["category_id"]
+                for r in conn.execute(
+                    "SELECT category_id FROM category_deactivations "
+                    "WHERE caused_by_deactivation_id = ? AND reverted_at IS NULL",
+                    (deactivation_id,),
+                ).fetchall()
+            ]
+
+        # Same reasoning as deactivate_category(): commit and close before
+        # recursing, since the cascade call opens its own connection.
         conn.commit()
-        return {"reverted": reverted, "skipped": skipped}
+
+    cascaded_count = 0
+    for child_id in cascaded_child_ids:
+        child_result = reactivate_category(child_id)
+        cascaded_count += 1 + child_result.get("cascaded_children", 0)
+        reverted += child_result.get("reverted", 0)
+        skipped += child_result.get("skipped", 0)
+
+    return {"reverted": reverted, "skipped": skipped, "cascaded_children": cascaded_count}
 
 
 def list_merchant_rules() -> list[dict]:
