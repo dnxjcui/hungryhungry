@@ -8,6 +8,7 @@ analytics.py exists.
 import pandas as pd
 import streamlit as st
 
+from hungryhungry import institutions
 from hungryhungry.db import db_setup
 from hungryhungry.sync_plaid import run_sync
 
@@ -78,6 +79,37 @@ else:
             "Available": st.column_config.NumberColumn(format="$%.2f"),
         },
     )
+
+st.divider()
+st.subheader("Linked Institutions")
+
+linked = institutions.list_linked_institutions()
+if not linked:
+    st.caption("Nothing linked yet.")
+else:
+    for inst in linked:
+        confirm_key = f"confirm_unlink_{inst['id']}"
+        c1, c2, c3 = st.columns([3, 3, 2])
+        c1.write(f"**{inst['institution_name']}**")
+        c2.caption(
+            f"{inst['account_count']} account(s) - last synced: "
+            f"{inst['last_synced_at'] or 'never'}"
+        )
+        if st.session_state.get(confirm_key):
+            with c3:
+                cc1, cc2 = st.columns(2)
+                if cc1.button("Confirm", key=f"do_unlink_{inst['id']}", type="primary"):
+                    name = institutions.unlink_institution(inst["id"])
+                    st.session_state[confirm_key] = False
+                    st.success(f"Unlinked {name}. Past transactions are kept.")
+                    st.rerun()
+                if cc2.button("Cancel", key=f"cancel_unlink_{inst['id']}"):
+                    st.session_state[confirm_key] = False
+                    st.rerun()
+        else:
+            if c3.button("Remove", key=f"remove_{inst['id']}"):
+                st.session_state[confirm_key] = True
+                st.rerun()
 
 st.divider()
 st.caption(

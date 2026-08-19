@@ -15,7 +15,24 @@ from typing import Iterator
 from hungryhungry import config
 
 SCHEMA_PATH = Path(__file__).resolve().parent / "schema.sql"
-CURRENT_SCHEMA_VERSION = 1
+CURRENT_SCHEMA_VERSION = 2
+
+# Columns added after a table's initial CREATE TABLE IF NOT EXISTS shipped -
+# that statement is a no-op against an already-existing table, so a column
+# added to schema.sql alone would never reach a database created before the
+# change. Checked/applied on every init_db() call (idempotent, cheap - see
+# get_connection()) so this can never require a manual migration step.
+_ADDED_COLUMNS: dict[str, list[tuple[str, str]]] = {
+    "plaid_items": [("is_active", "BOOLEAN NOT NULL DEFAULT 1")],
+}
+
+
+def _apply_added_columns(conn: sqlite3.Connection) -> None:
+    for table, columns in _ADDED_COLUMNS.items():
+        existing = {row[1] for row in conn.execute(f"PRAGMA table_info({table})")}
+        for name, coldef in columns:
+            if name not in existing:
+                conn.execute(f"ALTER TABLE {table} ADD COLUMN {name} {coldef}")
 
 
 def init_db(db_path: Path | None = None) -> None:
@@ -25,11 +42,16 @@ def init_db(db_path: Path | None = None) -> None:
 
     with sqlite3.connect(db_path) as conn:
         conn.executescript(SCHEMA_PATH.read_text())
+        _apply_added_columns(conn)
         row = conn.execute("SELECT version FROM schema_version").fetchone()
         if row is None:
             conn.execute(
                 "INSERT INTO schema_version (version) VALUES (?)",
                 (CURRENT_SCHEMA_VERSION,),
+            )
+        else:
+            conn.execute(
+                "UPDATE schema_version SET version = ?", (CURRENT_SCHEMA_VERSION,)
             )
         conn.commit()
 

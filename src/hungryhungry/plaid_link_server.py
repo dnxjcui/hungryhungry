@@ -39,7 +39,7 @@ from fastapi.responses import HTMLResponse
 from plaid.model.products import Products
 from pydantic import BaseModel
 
-from hungryhungry import config, plaid_client
+from hungryhungry import config, institutions, plaid_client
 from hungryhungry.db import db_setup
 from hungryhungry.logging_setup import get_logger
 
@@ -99,6 +99,22 @@ def exchange_public_token(req: ExchangePublicTokenRequest) -> dict:
 
     client = plaid_client.get_client()
     result = plaid_client.exchange_public_token(client, req.public_token)
+
+    # If this institution was already linked (e.g. a retry after an earlier
+    # error, or an intentional reconnect), replace the old link instead of
+    # creating a duplicate - confirmed the hard way: a real second link
+    # doubled every synced balance and transaction (see docs/decisions.md).
+    # Must happen BEFORE .env is overwritten below, while the old token is
+    # still readable, since institutions.unlink_institution() needs it to
+    # revoke the right Item with Plaid.
+    with db_setup.get_connection() as conn:
+        existing_rows = conn.execute(
+            "SELECT id FROM plaid_items WHERE access_token_env_var = ? AND is_active = 1",
+            (env_var,),
+        ).fetchall()
+    old_access_token = os.environ.get(env_var)
+    for row in existing_rows:
+        institutions.unlink_institution(row["id"], access_token=old_access_token)
 
     if not config.ENV_PATH.exists():
         config.ENV_PATH.touch()

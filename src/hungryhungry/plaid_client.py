@@ -18,6 +18,7 @@ from plaid.model.item_get_request import ItemGetRequest
 from plaid.model.item_public_token_exchange_request import (
     ItemPublicTokenExchangeRequest,
 )
+from plaid.model.item_remove_request import ItemRemoveRequest
 from plaid.model.link_token_create_request import LinkTokenCreateRequest
 from plaid.model.link_token_create_request_user import LinkTokenCreateRequestUser
 from plaid.model.products import Products
@@ -87,6 +88,14 @@ def get_item(client: plaid_api.PlaidApi, access_token: str) -> dict:
     request = ItemGetRequest(access_token=access_token)
     response = client.item_get(request)
     return {"item_id": response.item.item_id}
+
+
+def remove_item(client: plaid_api.PlaidApi, access_token: str) -> None:
+    """Revokes an Item's access with Plaid - used when unlinking an
+    institution, and when replacing a duplicate link (see
+    institutions.unlink_institution)."""
+    request = ItemRemoveRequest(access_token=access_token)
+    client.item_remove(request)
 
 
 def get_accounts(client: plaid_api.PlaidApi, access_token: str) -> list[dict]:

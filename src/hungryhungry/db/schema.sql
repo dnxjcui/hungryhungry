@@ -12,6 +12,7 @@ CREATE TABLE IF NOT EXISTS plaid_items (
     institution_name TEXT NOT NULL,
     access_token_env_var TEXT NOT NULL,
     cursor TEXT,
+    is_active BOOLEAN NOT NULL DEFAULT 1,
     last_synced_at TIMESTAMP,
     created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
 );

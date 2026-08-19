@@ -143,7 +143,9 @@ def run_sync() -> SyncSummary:
         client = plaid_client.get_client()
 
         with db_setup.get_connection() as conn:
-            items = conn.execute("SELECT * FROM plaid_items").fetchall()
+            items = conn.execute(
+                "SELECT * FROM plaid_items WHERE is_active = 1"
+            ).fetchall()
 
             for item in items:
                 access_token = os.environ.get(item["access_token_env_var"])
