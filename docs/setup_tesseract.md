@@ -1,12 +1,22 @@
 # Tesseract Setup
 
-_Status: placeholder — to be completed in Phase 4 (OCR + receipt pipeline)._
+## Install
 
-## Planned outline
+Installed via conda-forge directly into the `hungryhungry` environment
+(`environment.yml` includes `tesseract` alongside `pytesseract`) rather than
+a separate Windows system installer — keeps the whole toolchain inside one
+conda env. Verified working: `tesseract 5.5.3`.
 
-- Installing the Tesseract-OCR Windows binary (UB Mannheim build).
-- Setting `TESSERACT_CMD_PATH` in `.env` to the installed `tesseract.exe` path.
-- Verifying `pytesseract` can find the binary.
-- Notes on the two preprocessing passes used for dual-pass OCR (raw grayscale
-  vs. denoised/adaptive-threshold via OpenCV), and on `pillow-heif` handling
-  HEIC photos from iPhone uploads before OCR runs.
+Binary location: `<conda envs dir>\hungryhungry\Library\bin\tesseract.exe`
+(on this machine: `C:\Users\dnxjc\miniforge3\envs\hungryhungry\Library\bin\tesseract.exe`).
+`TESSERACT_CMD_PATH` in `.env` is set to this path; `.env.example` documents
+it as `C:\Users\<username>\miniforge3\envs\hungryhungry\Library\bin\tesseract.exe`
+for other setups.
+
+## Planned (Phase 4)
+
+- `ocr.py`'s two preprocessing passes for dual-pass OCR (raw grayscale vs.
+  denoised/adaptive-threshold via OpenCV).
+- `pillow-heif` handling HEIC photos from iPhone uploads before OCR runs.
+- Verifying `pytesseract.pytesseract.tesseract_cmd` picks up
+  `config.TESSERACT_CMD_PATH` correctly.

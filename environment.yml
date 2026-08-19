@@ -10,6 +10,7 @@ dependencies:
   - plotly
   - matplotlib
   - pytesseract
+  - tesseract
   - opencv
   - sqlite
   - watchdog
