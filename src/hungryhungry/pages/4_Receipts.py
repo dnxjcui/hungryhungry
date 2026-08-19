@@ -21,8 +21,8 @@ st.title("Receipts")
 
 st.subheader("Upload a Receipt")
 uploaded_files = st.file_uploader(
-    "Photo or scan of a receipt",
-    type=["jpg", "jpeg", "png", "heic", "heif"],
+    "Photo/scan of a receipt, or a PDF invoice (e.g. an Amazon order export)",
+    type=["jpg", "jpeg", "png", "heic", "heif", "pdf"],
     accept_multiple_files=True,
 )
 if uploaded_files and st.button("Save Uploaded Receipt(s)", type="primary"):
@@ -155,6 +155,52 @@ else:
                     )
                     conn.commit()
                     st.rerun()
+
+st.divider()
+st.subheader("Possible Duplicates")
+st.caption(
+    "These look like a re-upload of an already-processed receipt (same "
+    "merchant, date, and total) - excluded from your spend totals so it's "
+    "not counted twice. Confirm to keep it excluded, or say it's not a "
+    "duplicate to include it and let it match normally."
+)
+
+with db_setup.get_connection() as conn:
+    possible_duplicates = conn.execute(
+        "SELECT r.id, r.date, r.llm_merchant_name, r.llm_receipt_total, "
+        "orig.id AS original_id, orig.date AS original_date "
+        "FROM receipts r JOIN receipts orig ON orig.id = r.duplicate_of_receipt_id "
+        "WHERE r.duplicate_of_receipt_id IS NOT NULL AND r.needs_review = 1 "
+        "ORDER BY r.date DESC"
+    ).fetchall()
+
+if not possible_duplicates:
+    st.caption("Nothing flagged as a possible duplicate right now.")
+else:
+    with db_setup.get_connection() as conn:
+        for dup in possible_duplicates:
+            c1, c2, c3 = st.columns([4, 1, 1])
+            c1.markdown(
+                f"{dup['llm_merchant_name'] or 'Unknown merchant'} - {dup['date']} - "
+                f"${dup['llm_receipt_total'] or 0:,.2f}  \n"
+                f"<small>Matches receipt #{dup['original_id']} from {dup['original_date']}</small>",
+                unsafe_allow_html=True,
+            )
+            if c2.button("Confirm duplicate", key=f"confirm_dup_{dup['id']}"):
+                conn.execute(
+                    "UPDATE receipts SET needs_review=0, updated_at=CURRENT_TIMESTAMP WHERE id=?",
+                    (dup["id"],),
+                )
+                conn.commit()
+                st.rerun()
+            if c3.button("Not a duplicate", key=f"reject_dup_{dup['id']}"):
+                conn.execute(
+                    "UPDATE receipts SET duplicate_of_receipt_id=NULL, needs_review=0, "
+                    "match_status='unmatched', updated_at=CURRENT_TIMESTAMP WHERE id=?",
+                    (dup["id"],),
+                )
+                conn.commit()
+                st.rerun()
 
 st.divider()
 st.subheader("All Receipts")

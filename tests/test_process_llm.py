@@ -258,8 +258,8 @@ def test_categorize_transactions_uses_custom_categories_in_prompt(
 ):
     from hungryhungry import categories
 
-    categories.add_custom_category("Food")
-    fake_response = {"results": [{"id": i, "category": "Food", "normalized_merchant": "x"} for i in (1, 2, 3)]}
+    categories.add_category("Pets")  # genuinely new, not one of the seeded builtins
+    fake_response = {"results": [{"id": i, "category": "Pets", "normalized_merchant": "x"} for i in (1, 2, 3)]}
 
     with patch(
         "hungryhungry.process_llm.llm_client.chat_json", return_value=fake_response
@@ -268,7 +268,7 @@ def test_categorize_transactions_uses_custom_categories_in_prompt(
             process_llm.categorize_transactions(conn)
 
     system_prompt = mock_chat_json.call_args[0][0]
-    assert '"Food"' in system_prompt
+    assert '"Pets"' in system_prompt
 
 
 def test_suggest_categories_returns_llm_suggestions_excluding_existing(db_with_uncategorized_transactions):
@@ -278,11 +278,20 @@ def test_suggest_categories_returns_llm_suggestions_excluding_existing(db_with_u
         )
         conn.commit()
 
-    fake_response = {"suggestions": ["Pets", "Groceries", "Travel"]}  # Groceries already exists
+    fake_response = {
+        "suggestions": [
+            {"name": "Pets", "children": ["Vet", "Food"]},  # "Food" is already a top-level category
+            {"name": "Food", "children": []},  # duplicate of an existing top-level - excluded entirely
+            {"name": "Travel", "children": []},
+        ]
+    }
     with patch("hungryhungry.process_llm.llm_client.chat_json", return_value=fake_response):
         suggestions = process_llm.suggest_categories()
 
-    assert suggestions == ["Pets", "Travel"]
+    assert suggestions == [
+        {"name": "Pets", "children": ["Vet"]},  # "Food" child dropped - already exists
+        {"name": "Travel", "children": []},
+    ]
 
 
 def test_suggest_categories_returns_empty_with_no_categorized_transactions(tmp_path, monkeypatch):
@@ -290,3 +299,97 @@ def test_suggest_categories_returns_empty_with_no_categorized_transactions(tmp_p
     db_setup.init_db(config.DB_PATH)
 
     assert process_llm.suggest_categories() == []
+
+
+@pytest.fixture
+def db_with_processed_receipt(tmp_path, monkeypatch):
+    monkeypatch.setattr(config, "DB_PATH", tmp_path / "test.db")
+    db_setup.init_db(config.DB_PATH)
+
+    with db_setup.get_connection() as conn:
+        cur = conn.execute(
+            "INSERT INTO receipts (image_path, date, llm_processed, llm_merchant_name, "
+            "llm_receipt_total) VALUES (?, '2026-08-15', 1, 'Amazon', 21.48)",
+            (str(tmp_path / "original.pdf"),),
+        )
+        original_id = cur.lastrowid
+        conn.commit()
+
+    return original_id
+
+
+def test_check_duplicate_receipt_finds_same_merchant_date_total(db_with_processed_receipt):
+    original_id = db_with_processed_receipt
+    with db_setup.get_connection() as conn:
+        found = process_llm._check_duplicate_receipt(conn, 99, "Amazon", "2026-08-15", 21.48)
+
+    assert found == original_id
+
+
+def test_check_duplicate_receipt_ignores_different_total(db_with_processed_receipt):
+    with db_setup.get_connection() as conn:
+        found = process_llm._check_duplicate_receipt(conn, 99, "Amazon", "2026-08-15", 55.00)
+
+    assert found is None
+
+
+def test_check_duplicate_receipt_ignores_different_date(db_with_processed_receipt):
+    with db_setup.get_connection() as conn:
+        found = process_llm._check_duplicate_receipt(conn, 99, "Amazon", "2026-08-16", 21.48)
+
+    assert found is None
+
+
+def test_check_duplicate_receipt_ignores_different_merchant(db_with_processed_receipt):
+    with db_setup.get_connection() as conn:
+        found = process_llm._check_duplicate_receipt(conn, 99, "Target", "2026-08-15", 21.48)
+
+    assert found is None
+
+
+def test_check_duplicate_receipt_matches_despite_merchant_name_punctuation(db_with_processed_receipt):
+    """Same normalization robustness as merchant rules - "Amazon.com" should
+    still match "Amazon"."""
+    with db_setup.get_connection() as conn:
+        found = process_llm._check_duplicate_receipt(conn, 99, "Amazon.com", "2026-08-15", 21.48)
+
+    assert found is not None
+
+
+def test_check_duplicate_receipt_returns_none_with_missing_fields(db_with_processed_receipt):
+    with db_setup.get_connection() as conn:
+        assert process_llm._check_duplicate_receipt(conn, 99, None, "2026-08-15", 21.48) is None
+        assert process_llm._check_duplicate_receipt(conn, 99, "Amazon", None, 21.48) is None
+        assert process_llm._check_duplicate_receipt(conn, 99, "Amazon", "2026-08-15", None) is None
+
+
+def test_parse_receipts_flags_duplicate_and_excludes_from_matching(db_with_processed_receipt):
+    original_id = db_with_processed_receipt
+    with db_setup.get_connection() as conn:
+        cur = conn.execute(
+            "INSERT INTO receipts (image_path, date, ocr_text_pass1, ocr_text_pass2, "
+            "ocr_completed_at) VALUES (?, '2026-08-15', 'x', 'y', CURRENT_TIMESTAMP)",
+            ("dummy_dup.pdf",),
+        )
+        new_receipt_id = cur.lastrowid
+        conn.commit()
+
+    fake_response = {
+        "merchant_name": "Amazon",
+        "total": 21.48,
+        "items_pass1": [{"name": "Tide", "price": 21.48, "quantity": 1, "category": "Shopping"}],
+        "items_pass2": [{"name": "Tide", "price": 21.48, "quantity": 1, "category": "Shopping"}],
+    }
+    with patch("hungryhungry.process_llm.llm_client.chat_json", return_value=fake_response):
+        with db_setup.get_connection() as conn:
+            process_llm.parse_receipts(conn)
+
+    with db_setup.get_connection() as conn:
+        row = conn.execute(
+            "SELECT duplicate_of_receipt_id, match_status, needs_review FROM receipts WHERE id = ?",
+            (new_receipt_id,),
+        ).fetchone()
+
+    assert row["duplicate_of_receipt_id"] == original_id
+    assert row["match_status"] == "manually_unmatched"  # excluded from spend and auto-matching
+    assert row["needs_review"] == 1  # surfaced for the user to confirm/reject

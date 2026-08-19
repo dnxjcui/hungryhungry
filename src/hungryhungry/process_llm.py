@@ -30,11 +30,26 @@ logger = get_logger(__name__)
 BATCH_SIZE = 20
 
 
+def _render_category_tree_for_prompt() -> str:
+    """Shared by the transaction and receipt-item prompts, and by
+    suggest_categories()'s context - one rendering of the tree so both
+    "categorize this" and "suggest new categories" agree on what already
+    exists."""
+    tree = categories.get_category_tree()
+    lines = []
+    for parent in tree:
+        if parent["children"]:
+            children = ", ".join(f'"{c}"' for c in parent["children"])
+            lines.append(f'- "{parent["name"]}" - or more specifically: {children}')
+        else:
+            lines.append(f'- "{parent["name"]}"')
+    return "\n".join(lines)
+
+
 def _build_categorization_prompt() -> str:
     """Rebuilt on every call (not a module-level constant) so a category the
-    user just added via the Categorization page's "Add Category" widget is
-    immediately available on the next categorization run, no restart."""
-    category_list = ", ".join(f'"{c}"' for c in categories.get_all_category_names())
+    user just added via the Categorization page is immediately available on
+    the next categorization run, no restart."""
     return f"""You are a personal finance transaction categorizer.
 You will be given a JSON array of bank transactions, each with an id, a raw
 merchant name, an amount, and a date.
@@ -46,8 +61,15 @@ expense, not income, even though "pay" appears in the name). A NEGATIVE
 amount is money coming into the account (a deposit, refund, or paycheck) -
 use "Income" only for these.
 
+The category list is a tree - some categories have more specific children
+listed after "or more specifically". Prefer the most specific child you're
+confident about; use the parent name only when you can't tell which child
+applies (e.g. "Amazon" alone, with no further detail, could be almost
+anything - use the general parent, not a guessed child):
+{_render_category_tree_for_prompt()}
+
 For each transaction, determine:
-- category: one of {category_list}
+- category: a name from the list above (parent OR child)
 - normalized_merchant: a clean, human-readable merchant name (e.g.
   "SQ *TRADER JOES #123" -> "Trader Joe's")
 
@@ -57,34 +79,48 @@ explanation:
 """
 
 
-SUGGEST_CATEGORIES_SYSTEM_PROMPT = """You will be given a JSON array of real
-bank transaction merchant names and their current categories, from a
-personal finance app. The current category list is limited and some
-transactions may not fit well.
+SUGGEST_CATEGORIES_SYSTEM_PROMPT_TEMPLATE = """You will be given a JSON array
+of real bank transaction merchants and their current categories, from a
+personal finance app. The EXISTING category tree is:
+{category_tree}
 
-Suggest up to 5 NEW category names that would meaningfully improve
+Suggest up to 5 NEW top-level categories that would meaningfully improve
 organization for THIS person's actual spending patterns, based on merchants
-that seem miscategorized or awkwardly grouped. Do not suggest a category
-that is a synonym of an existing one, and do not suggest more than 5.
+that seem miscategorized or awkwardly grouped under the current tree. For
+each, optionally suggest 2-4 child categories under it if a natural
+breakdown exists (like "Food" having "Groceries" and "Dining") - leave
+children empty if the category doesn't obviously split further. Do not
+suggest anything that duplicates or is a synonym of an existing category
+(parent or child) in the tree above.
 
 Respond with ONLY a JSON object of this exact shape, no markdown, no
 explanation:
-{"suggestions": ["<string>", ...]}
+{{"suggestions": [{{"name": "<string>", "children": ["<string>", ...]}}, ...]}}
 """
 
-RECEIPT_PARSE_SYSTEM_PROMPT = """You will be given two independent OCR text
-extractions (pass 1 and pass 2) of the same physical paper receipt. They may
-disagree in places due to OCR errors - do not try to reconcile them, parse
-EACH pass independently into its own list of line items.
+
+def _build_receipt_parse_prompt() -> str:
+    return f"""You will be given two independent OCR text extractions (pass 1
+and pass 2) of the same physical paper receipt. They may disagree in places
+due to OCR errors - do not try to reconcile them, parse EACH pass
+independently into its own list of line items.
+
+For each item, also assign a category from this tree (parent OR a more
+specific child) - the SAME category system used for bank transactions, so
+that when this receipt is matched to its bank transaction, its items can
+replace that transaction's single category with a real per-item breakdown
+(e.g. an Amazon order containing both laundry detergent and ramen should be
+split into their own categories, not left as one "Shopping" lump):
+{_render_category_tree_for_prompt()}
 
 Respond with ONLY a JSON object of this exact shape, no markdown, no
 explanation:
-{
+{{
   "merchant_name": "<string>",
   "total": <number>,
-  "items_pass1": [{"name": "<string>", "price": <number>, "quantity": <integer>}, ...],
-  "items_pass2": [{"name": "<string>", "price": <number>, "quantity": <integer>}, ...]
-}
+  "items_pass1": [{{"name": "<string>", "price": <number>, "quantity": <integer>, "category": "<string>"}}, ...],
+  "items_pass2": [{{"name": "<string>", "price": <number>, "quantity": <integer>, "category": "<string>"}}, ...]
+}}
 Only include actually purchased line items - exclude subtotal/tax/total lines.
 If a pass's text is empty or unreadable, return an empty list for that pass.
 """
@@ -112,6 +148,35 @@ def _fetch_uncategorized_batch(conn, limit: int) -> list[dict]:
     return [dict(row) for row in rows]
 
 
+def _apply_merchant_rules(conn) -> int:
+    """Applies every stored merchant_category_rules row to any currently
+    uncategorized transaction matching it, BEFORE the LLM ever runs - the
+    "skip the LLM's guess for known merchants" half of the persistent
+    merchant rule (the other half, retroactively fixing already-categorized
+    transactions, happens immediately when the rule is created - see
+    categories.set_merchant_category). Uses the same normalized matching as
+    that function so a merchant rule behaves identically whether applied
+    retroactively or automatically."""
+    rules = conn.execute(
+        "SELECT merchant_name, category FROM merchant_category_rules"
+    ).fetchall()
+    updated = 0
+    for rule in rules:
+        ids = categories.find_matching_transaction_ids(
+            conn, rule["merchant_name"], only_uncategorized=True
+        )
+        for txn_id in ids:
+            conn.execute(
+                "UPDATE transactions SET llm_category=?, llm_processed_at=CURRENT_TIMESTAMP, "
+                "updated_at=CURRENT_TIMESTAMP WHERE id=?",
+                (rule["category"], txn_id),
+            )
+        updated += len(ids)
+    if updated:
+        conn.commit()
+    return updated
+
+
 def categorize_transactions(conn, progress_callback=None) -> tuple[int, list[str]]:
     """progress_callback(processed: int, total: int, batch_results: list[dict]),
     called after each batch commits - batch_results is
@@ -119,11 +184,19 @@ def categorize_transactions(conn, progress_callback=None) -> tuple[int, list[str
     for just that batch, so the UI can show a live feed of what was just
     categorized, not just a bare percentage (see app.py's Categorize Now
     button)."""
-    updated = 0
     errors: list[str] = []
+    # Computed BEFORE the merchant-rule pass, not after - otherwise `total`
+    # would only reflect what's left for the LLM while `updated` keeps
+    # accumulating against the ORIGINAL pending count, letting
+    # done > total in the progress callback.
     total = conn.execute(
         "SELECT COUNT(*) AS c FROM active_transactions WHERE llm_category IS NULL"
     ).fetchone()["c"]
+
+    updated = _apply_merchant_rules(conn)
+    if updated and progress_callback is not None:
+        progress_callback(updated, total, [])  # resolved via rules, not a fresh LLM batch
+
     system_prompt = _build_categorization_prompt()
 
     while True:
@@ -172,14 +245,17 @@ def categorize_transactions(conn, progress_callback=None) -> tuple[int, list[str
     return updated, errors
 
 
-def suggest_categories(sample_size: int = 60) -> list[str]:
+def suggest_categories(sample_size: int = 60) -> list[dict]:
     """Samples recent categorized merchants and asks the LLM to propose new
-    category names beyond the current list - purely advisory, returns
-    suggestions for the Categorization page to show as "add?" buttons.
-    Doesn't touch the model's keep_alive lifecycle itself since it's meant
-    to be called standalone (e.g. from a UI button), not as part of the
-    nightly batch - callers should treat this like any other on-demand LLM
-    call and expect a brief model load."""
+    top-level categories (each with optional child categories) beyond the
+    current tree - purely advisory, returns
+    [{"name": "Food", "children": ["Groceries", "Dining"]}, ...] for the
+    Categorization page to show as "add?" buttons (parent name on the
+    button, children as small text underneath). Doesn't touch the model's
+    keep_alive lifecycle itself since it's meant to be called standalone
+    (e.g. from a UI button), not as part of the nightly batch - callers
+    should treat this like any other on-demand LLM call and expect a brief
+    model load."""
     with db_setup.get_connection() as conn:
         rows = conn.execute(
             "SELECT DISTINCT llm_normalized_merchant AS merchant, llm_category AS category "
@@ -192,16 +268,26 @@ def suggest_categories(sample_size: int = 60) -> list[str]:
         return []
 
     sample = [dict(r) for r in rows]
-    existing = categories.get_all_category_names()
-    user_prompt = json.dumps({"current_categories": existing, "transactions": sample})
+    existing_names = set(categories.get_all_category_names())
+    system_prompt = SUGGEST_CATEGORIES_SYSTEM_PROMPT_TEMPLATE.format(
+        category_tree=_render_category_tree_for_prompt()
+    )
+    user_prompt = json.dumps({"transactions": sample})
 
     try:
-        response = llm_client.chat_json(SUGGEST_CATEGORIES_SYSTEM_PROMPT, user_prompt)
+        response = llm_client.chat_json(system_prompt, user_prompt)
     except LLMJSONError:
         logger.exception("Category suggestion failed")
         return []
 
-    suggestions = [s for s in response.get("suggestions", []) if s not in existing]
+    suggestions = []
+    for s in response.get("suggestions", []):
+        name = s.get("name") if isinstance(s, dict) else None
+        if not name or name in existing_names:
+            continue
+        children = [c for c in s.get("children", []) if c and c not in existing_names]
+        suggestions.append({"name": name, "children": children})
+
     return suggestions[:5]
 
 
@@ -275,6 +361,11 @@ def _resolve_item(item1: dict | None, item2: dict | None) -> dict:
     price1 = (item1 or {}).get("price")
     price2 = (item2 or {}).get("price")
     quantity = (item1 or item2 or {}).get("quantity", 1)
+    # Category is a semantic judgment, not an OCR reading - the two passes
+    # aren't expected to disagree on it the way they can on price, so just
+    # take whichever pass has it (preferring pass 1) rather than treating a
+    # mismatch here as a discrepancy needing manual review.
+    category = (item1 or {}).get("category") or (item2 or {}).get("category") or "Other"
 
     agrees = (
         price1 is not None
@@ -285,6 +376,7 @@ def _resolve_item(item1: dict | None, item2: dict | None) -> dict:
     if agrees:
         return {
             "item_name": name,
+            "category": category,
             "price_pass1": price1,
             "price_pass2": price2,
             "price_final": price1,
@@ -297,6 +389,7 @@ def _resolve_item(item1: dict | None, item2: dict | None) -> dict:
 
     return {
         "item_name": name,
+        "category": category,
         "price_pass1": price1,
         "price_pass2": price2,
         "price_final": None,
@@ -315,21 +408,62 @@ def _resolve_item(item1: dict | None, item2: dict | None) -> dict:
     }
 
 
+def _check_duplicate_receipt(conn, receipt_id: int, merchant_name: str | None, date: str | None, total: float | None) -> int | None:
+    """Looks for an existing, already-processed, non-duplicate receipt with
+    the same merchant + date + total - the "date, merchant, item, and price
+    is all logged" signal explicitly requested for catching a re-uploaded
+    receipt. Returns that receipt's id if found, else None. Deliberately
+    strict (exact date, near-exact total) since this decides whether real
+    spend gets silently excluded - a loose match risks hiding a genuinely
+    separate purchase that happens to be similar."""
+    if not merchant_name or not date or total is None:
+        return None
+
+    normalized_target = categories.normalize_for_matching(merchant_name)
+    if not normalized_target:
+        return None
+
+    candidates = conn.execute(
+        "SELECT id, llm_merchant_name, llm_receipt_total FROM receipts "
+        "WHERE id != ? AND llm_processed = 1 AND duplicate_of_receipt_id IS NULL AND date = ?",
+        (receipt_id, date),
+    ).fetchall()
+
+    for candidate in candidates:
+        normalized_candidate = categories.normalize_for_matching(candidate["llm_merchant_name"])
+        # Substring, not exact equality - "Amazon" vs "Amazon.com" is the
+        # same merchant read slightly differently between two parses
+        # (confirmed by a real test case); date+total already being exact
+        # matches keeps this safe from false positives on genuinely
+        # different merchants.
+        if not normalized_candidate or (
+            normalized_target not in normalized_candidate
+            and normalized_candidate not in normalized_target
+        ):
+            continue
+        if candidate["llm_receipt_total"] is None:
+            continue
+        if abs(candidate["llm_receipt_total"] - total) <= 0.01:
+            return candidate["id"]
+    return None
+
+
 def parse_receipts(conn) -> tuple[int, list[str]]:
     processed = 0
     errors: list[str] = []
 
     rows = conn.execute(
-        "SELECT id, ocr_text_pass1, ocr_text_pass2 FROM receipts "
+        "SELECT id, date, ocr_text_pass1, ocr_text_pass2 FROM receipts "
         "WHERE ocr_completed_at IS NOT NULL AND llm_processed = 0"
     ).fetchall()
 
+    system_prompt = _build_receipt_parse_prompt()
     for row in rows:
         user_prompt = json.dumps(
             {"pass1_text": row["ocr_text_pass1"] or "", "pass2_text": row["ocr_text_pass2"] or ""}
         )
         try:
-            response = llm_client.chat_json(RECEIPT_PARSE_SYSTEM_PROMPT, user_prompt)
+            response = llm_client.chat_json(system_prompt, user_prompt)
         except LLMJSONError as exc:
             msg = f"Receipt parse failed for receipt id={row['id']}: {exc}"
             logger.error(msg)
@@ -343,13 +477,14 @@ def parse_receipts(conn) -> tuple[int, list[str]]:
             resolved = _resolve_item(item1, item2)
             has_discrepancy = has_discrepancy or resolved["has_discrepancy"]
             conn.execute(
-                "INSERT INTO receipt_items (receipt_id, item_name, price_pass1, price_pass2, "
-                "price_final, quantity, has_discrepancy, discrepancy_details, "
+                "INSERT INTO receipt_items (receipt_id, item_name, category, price_pass1, "
+                "price_pass2, price_final, quantity, has_discrepancy, discrepancy_details, "
                 "verification_status, verified_at, verified_by, include_in_totals, sort_order) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     row["id"],
                     resolved["item_name"],
+                    resolved["category"],
                     resolved["price_pass1"],
                     resolved["price_pass2"],
                     resolved["price_final"],
@@ -377,6 +512,26 @@ def parse_receipts(conn) -> tuple[int, list[str]]:
                 row["id"],
             ),
         )
+
+        duplicate_of = _check_duplicate_receipt(
+            conn, row["id"], response.get("merchant_name"), row["date"], response.get("total")
+        )
+        if duplicate_of is not None:
+            # match_status='manually_unmatched' (not 'unmatched') is what
+            # actually keeps this out of spend - analytics.py's "unmatched
+            # receipt items add new spend" queries only look at
+            # match_status='unmatched', and match_all_pending() only
+            # considers 'unmatched' receipts to auto-link, so this one
+            # extra state reuse gets both "never counted" and "never
+            # auto-matched" for free. duplicate_of_receipt_id remains the
+            # authoritative "why" for the Receipts page's review section.
+            conn.execute(
+                "UPDATE receipts SET duplicate_of_receipt_id=?, needs_review=1, "
+                "match_status='manually_unmatched', updated_at=CURRENT_TIMESTAMP WHERE id=?",
+                (duplicate_of, row["id"]),
+            )
+            logger.info(f"Receipt {row['id']} flagged as a duplicate of receipt {duplicate_of}")
+
         conn.commit()
         processed += 1
 

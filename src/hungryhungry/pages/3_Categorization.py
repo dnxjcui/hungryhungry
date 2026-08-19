@@ -78,45 +78,58 @@ else:
 st.divider()
 st.subheader("Manage Categories")
 
-c1, c2 = st.columns([2, 1])
+tree = categories.get_category_tree()
+st.write("**Current categories:**")
+for parent in tree:
+    pc1, pc2 = st.columns([5, 1])
+    if parent["children"]:
+        pc1.markdown(f"**{parent['name']}**  \n<small>{', '.join(parent['children'])}</small>", unsafe_allow_html=True)
+    else:
+        pc1.markdown(f"**{parent['name']}**")
+    if pc2.button("Remove", key=f"remove_cat_{parent['id']}"):
+        categories.remove_category(parent["id"])
+        st.rerun()
+
+st.write("")
+c1, c2, c3 = st.columns([2, 2, 1])
 with c1:
-    new_category = st.text_input("Add a category", placeholder="e.g. Food", label_visibility="collapsed")
+    new_category = st.text_input("New category name", placeholder="e.g. Food")
 with c2:
+    parent_options = ["(top-level)"] + [p["name"] for p in tree]
+    parent_choice = st.selectbox("Parent (optional)", parent_options)
+with c3:
+    st.write("")
+    st.write("")
     if st.button("Add Category", width="stretch") and new_category.strip():
         try:
-            categories.add_custom_category(new_category)
-            st.success(f'Added "{new_category.strip()}". It will be used on the next Categorize Now run.')
+            categories.add_category(
+                new_category, parent_name=None if parent_choice == "(top-level)" else parent_choice
+            )
+            st.success(f'Added "{new_category.strip()}".')
             st.rerun()
         except ValueError as exc:
             st.warning(str(exc))
 
-custom = categories.list_custom_categories()
-if custom:
-    st.caption("Your custom categories:")
-    for cat in custom:
-        cc1, cc2 = st.columns([5, 1])
-        cc1.write(cat["name"])
-        if cc2.button("Remove", key=f"remove_cat_{cat['id']}"):
-            categories.remove_custom_category(cat["id"])
-            st.rerun()
-
 if st.button("Suggest Categories with LLM"):
     with st.spinner("Analyzing your recent transactions..."):
-        suggestions = suggest_categories()
-    if not suggestions:
+        st.session_state["category_suggestions"] = suggest_categories()
+    if not st.session_state["category_suggestions"]:
         st.caption("No suggestions - either not enough categorized history yet, or nothing stood out.")
-    else:
-        st.session_state["category_suggestions"] = suggestions
 
 if st.session_state.get("category_suggestions"):
     st.write("Suggested categories, based on your actual transaction history:")
-    for suggestion in st.session_state["category_suggestions"]:
-        sc1, sc2 = st.columns([5, 1])
-        sc1.write(suggestion)
-        if sc2.button("Add", key=f"add_suggestion_{suggestion}"):
-            categories.add_custom_category(suggestion)
-            st.session_state["category_suggestions"].remove(suggestion)
-            st.rerun()
+    sugg_cols = st.columns(min(len(st.session_state["category_suggestions"]), 4))
+    for i, suggestion in enumerate(st.session_state["category_suggestions"]):
+        with sugg_cols[i % len(sugg_cols)]:
+            label = suggestion["name"]
+            if suggestion["children"]:
+                label += "\n\n" + ", ".join(suggestion["children"])
+            if st.button(label, key=f"add_suggestion_{suggestion['name']}", width="stretch"):
+                categories.add_category_with_children(suggestion["name"], suggestion["children"])
+                st.session_state["category_suggestions"] = [
+                    s for s in st.session_state["category_suggestions"] if s["name"] != suggestion["name"]
+                ]
+                st.rerun()
 
 st.divider()
 st.subheader("Browse & Edit Transactions")
@@ -183,12 +196,23 @@ else:
             },
             key="category_editor",
         )
+        st.caption(
+            "Saving applies to every transaction from that merchant - past "
+            "AND future (future transactions will use this category "
+            "automatically, without waiting on the LLM)."
+        )
         if st.button("Save Category Changes", type="primary"):
-            changed = 0
             original_by_id = dict(zip(browse_df["ID"], browse_df["Category"]))
+            merchants_changed = 0
+            total_updated = 0
+            seen_merchants = set()
             for _, row in edited.iterrows():
-                if row["Category"] != original_by_id.get(row["ID"]):
-                    categories.set_transaction_category(int(row["ID"]), row["Category"])
-                    changed += 1
-            st.success(f"Updated {changed} transaction(s).")
+                if row["Category"] == original_by_id.get(row["ID"]) or row["Merchant"] in seen_merchants:
+                    continue
+                seen_merchants.add(row["Merchant"])
+                total_updated += categories.set_merchant_category(row["Merchant"], row["Category"])
+                merchants_changed += 1
+            st.success(
+                f"Updated {merchants_changed} merchant(s), {total_updated} transaction(s) total."
+            )
             st.rerun()

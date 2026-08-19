@@ -124,3 +124,80 @@ touching real `.env`/database/Plaid-write state must show the exact
 code and get confirmation on that specific action - describing intent and
 getting a "yes" is not sufficient, since a bug in the described action can
 still cause damage the user didn't approve.
+
+## 2026-08-19 — Spend was inflated 3x+, plus hierarchical categories, PDF receipts, duplicate detection
+
+Reported numbers were wildly wrong ($13,738/30 days vs. an expected
+~$2,300-3,000). Two distinct real bugs, found by diagnosing the actual
+database rather than guessing:
+
+1. **Triple-counted spend.** Three duplicate copies of every Bank of
+   America account existed (leftover from the earlier institution-relinking
+   incident above) - only the *accounts* were ever soft-deactivated, never
+   the *transactions* tied to them, and no query anywhere filtered
+   transactions by their account's active status. Fixed with the
+   `active_transactions` view (see `docs/architecture.md`) as the single
+   point this filter is applied, rather than patching each query
+   individually (which is exactly how this bug happened in the first
+   place - `process_llm.py` and `matching.py` had the same gap, silently
+   wasting LLM calls re-categorizing dead duplicate rows).
+2. **Credit card payments counted as new spend.** Paying off a card from
+   checking was counted as spend on top of the original purchases already
+   counted on the card. Added `plaid_category_detailed` (Plaid's
+   `personal_finance_category.detailed`, e.g.
+   `LOAN_PAYMENTS_CREDIT_CARD_PAYMENT` vs. `LOAN_PAYMENTS_MORTGAGE_PAYMENT`
+   - `.primary` alone can't tell them apart) and exclude transfers and
+   credit-card payments from spend. The exact taxonomy value was confirmed
+   against real Plaid data before shipping the filter, not guessed.
+   Backfilling the new field onto already-synced transactions required
+   resetting the stored Plaid sync cursor and re-pulling full history
+   (`/transactions/sync` only sends deltas) - backed up the database first
+   via the new `backup_db_file()` (same pattern as `backup_env_file()`).
+
+Separately, testing the fix surfaced that **receipt line items never had a
+category at all** - the parsing prompt asked for name/price/quantity but
+never `category`, and the `receipt_items` INSERT didn't include it. Every
+`analytics.py` test that exercised this had used hand-inserted category
+values, so the gap went unnoticed. This is exactly the mechanism the user
+asked about (an Amazon order with mixed items like laundry detergent and
+ramen splitting into separate categories when matched to its bank
+transaction) - fixed by extending the receipt-parsing prompt to request a
+category per item from the same tree used for transactions, verified with a
+real end-to-end run (real Ollama call, real PDF, real match) - see
+`docs/categorization.md`.
+
+Also shipped in this pass, all per explicit request:
+- **Hierarchical categories** (parent/child, e.g. "Food" > "Groceries" /
+  "Dining"), replacing the flat built-in list and the just-added
+  `custom_categories` table (migrated into the new `categories` table
+  rather than left behind, in case a category had already been added
+  through it).
+- **Persistent merchant rules**: editing a transaction's category from the
+  Categorization page now fixes every past transaction from that merchant
+  AND is remembered for every future one, skipping the LLM entirely for
+  known merchants (`categories.set_merchant_category`,
+  `process_llm._apply_merchant_rules`). Merchant matching is normalized
+  (punctuation/case/spacing stripped) - a literal substring match on raw
+  bank text missed "Trader Joe's" vs. `SQ *TRADER JOES #123`, confirmed by
+  a real test failure before the fix.
+- **PDF receipt support** (e.g. an Amazon invoice export) via PyMuPDF page
+  rendering ahead of the existing dual-pass OCR. Along the way, found and
+  fixed a real environment issue: `TESSDATA_PREFIX` isn't set when the
+  conda env's Python is invoked directly by full path (every launcher in
+  this project does this deliberately, to avoid `conda run`'s Windows
+  temp-file race) - OCR failed with "Could not initialize tesseract" purely
+  because of how the process was launched, not a code bug in the usual
+  sense. Now set explicitly, derived from `TESSERACT_CMD_PATH` rather than
+  hardcoded, so it holds regardless of launch method or machine.
+- **Duplicate receipt detection**: re-uploading an already-processed
+  receipt (same merchant/date/total, normalized) is flagged
+  (`receipts.duplicate_of_receipt_id`) and excluded from spend and
+  auto-matching, surfaced on the Receipts page to confirm or reject. Never
+  deletes anything - the duplicate stays in the database, just excluded
+  from totals unless the user says it isn't actually a duplicate.
+- Receipt filenames are now anonymized (date-prefixed random hash, never
+  the original upload name) per explicit request; the reconciliation
+  sweep's "already registered" check was switched from filename matching
+  (which this change broke) to a SHA-256 content hash, which is more
+  correct anyway - two different filenames with identical bytes are
+  genuinely the same file.

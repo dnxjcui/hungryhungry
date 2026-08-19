@@ -11,8 +11,9 @@ anything from the user's upload inbox.
 
 from __future__ import annotations
 
-import shutil
+import hashlib
 import time
+import uuid
 from datetime import datetime
 from pathlib import Path
 
@@ -25,14 +26,14 @@ from hungryhungry.logging_setup import get_logger
 
 logger = get_logger(__name__)
 
-IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".heic", ".heif"}
+RECEIPT_EXTENSIONS = {".jpg", ".jpeg", ".png", ".heic", ".heif", ".pdf"}
 STABILITY_CHECK_INTERVAL_SECONDS = 1.0
 STABILITY_CHECKS_REQUIRED = 3
 RECONCILIATION_SWEEP_INTERVAL_SECONDS = 300
 
 
-def _is_image(path: Path) -> bool:
-    return path.suffix.lower() in IMAGE_EXTENSIONS
+def _is_supported_receipt_file(path: Path) -> bool:
+    return path.suffix.lower() in RECEIPT_EXTENSIONS
 
 
 def _wait_until_stable(path: Path) -> bool:
@@ -55,19 +56,29 @@ def _wait_until_stable(path: Path) -> bool:
 
 
 def _pick_dest_path(original_name: str) -> Path:
+    """Date-prefixed random hash, NOT the original filename - receipt images
+    often carry personal metadata/context in their original name (e.g. a
+    phone's auto-generated name, or something a user typed), and per
+    explicit request, uploaded receipts should never retain it."""
     config.RECEIPTS_DATA_DIR.mkdir(parents=True, exist_ok=True)
-    timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-    dest_path = config.RECEIPTS_DATA_DIR / f"{timestamp}_{original_name}"
-    while dest_path.exists():  # avoid collisions within the same second
-        dest_path = dest_path.with_name(f"{dest_path.stem}_1{dest_path.suffix}")
+    date_prefix = datetime.now().strftime("%Y%m%d")
+    suffix = Path(original_name).suffix.lower()
+    dest_path = config.RECEIPTS_DATA_DIR / f"{date_prefix}_{uuid.uuid4().hex}{suffix}"
+    while dest_path.exists():  # practically never collides, but stay safe
+        dest_path = config.RECEIPTS_DATA_DIR / f"{date_prefix}_{uuid.uuid4().hex}{suffix}"
     return dest_path
 
 
-def _insert_receipt_row(dest_path: Path, date: str, date_source: str) -> int:
+def _hash_bytes(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def _insert_receipt_row(dest_path: Path, date: str, date_source: str, source_hash: str) -> int:
     with db_setup.get_connection() as conn:
         cursor = conn.execute(
-            "INSERT INTO receipts (image_path, date, date_source) VALUES (?, ?, ?)",
-            (str(dest_path), date, date_source),
+            "INSERT INTO receipts (image_path, date, date_source, source_hash) "
+            "VALUES (?, ?, ?, ?)",
+            (str(dest_path), date, date_source, source_hash),
         )
         conn.commit()
         return cursor.lastrowid
@@ -78,12 +89,14 @@ def register_receipt_bytes(original_filename: str, data: bytes) -> int:
     bytes are already fully in hand, so - unlike register_receipt() below,
     used for files arriving via HFS - there's no need to wait for a stable
     file size."""
-    if not _is_image(Path(original_filename)):
-        raise ValueError(f"Not a supported image type: {original_filename}")
+    if not _is_supported_receipt_file(Path(original_filename)):
+        raise ValueError(f"Not a supported receipt file type: {original_filename}")
 
     dest_path = _pick_dest_path(original_filename)
     dest_path.write_bytes(data)
-    receipt_id = _insert_receipt_row(dest_path, datetime.now().date().isoformat(), "user")
+    receipt_id = _insert_receipt_row(
+        dest_path, datetime.now().date().isoformat(), "user", _hash_bytes(data)
+    )
     logger.info(f"Registered manually uploaded receipt {receipt_id}: {dest_path}")
     return receipt_id
 
@@ -91,30 +104,33 @@ def register_receipt_bytes(original_filename: str, data: bytes) -> int:
 def register_receipt(source_path: Path) -> int | None:
     """Copies source_path into data/receipts/ and inserts a receipts row.
     Returns the new receipt id, or None if it was already registered
-    (matched by destination path) or the source disappeared."""
-    if not _is_image(source_path):
+    (matched by content hash) or the source disappeared."""
+    if not _is_supported_receipt_file(source_path):
         return None
     if not _wait_until_stable(source_path):
         logger.warning(f"{source_path} disappeared before stabilizing, skipping")
         return None
 
+    source_bytes = source_path.read_bytes()
     dest_path = _pick_dest_path(source_path.name)
-    shutil.copy2(source_path, dest_path)
+    dest_path.write_bytes(source_bytes)  # not shutil.copy2 - avoids preserving original metadata
 
     file_mtime = datetime.fromtimestamp(source_path.stat().st_mtime).date().isoformat()
-    receipt_id = _insert_receipt_row(dest_path, file_mtime, "file_mtime")
+    receipt_id = _insert_receipt_row(dest_path, file_mtime, "file_mtime", _hash_bytes(source_bytes))
 
     logger.info(f"Registered receipt {receipt_id}: {source_path.name} -> {dest_path}")
     return receipt_id
 
 
-def _already_registered(image_path: Path) -> bool:
-    """Checks by matching the original filename against existing receipts'
-    stored (copied) filenames, since the copy is renamed with a timestamp
-    prefix but keeps the original name as a suffix."""
+def _already_registered(source_path: Path) -> bool:
+    """Checks by content hash, not filename - filenames are anonymized on
+    copy (see _pick_dest_path), so a filename-based check can never match."""
+    source_hash = _hash_bytes(source_path.read_bytes())
     with db_setup.get_connection() as conn:
-        rows = conn.execute("SELECT image_path FROM receipts").fetchall()
-    return any(Path(row["image_path"]).name.endswith(image_path.name) for row in rows)
+        row = conn.execute(
+            "SELECT 1 FROM receipts WHERE source_hash = ?", (source_hash,)
+        ).fetchone()
+    return row is not None
 
 
 class ReceiptHandler(FileSystemEventHandler):
@@ -128,7 +144,7 @@ def reconciliation_sweep(watch_folder: Path) -> None:
     """Catches any files whose creation event was missed (e.g. around a
     sleep/wake boundary)."""
     for path in watch_folder.iterdir():
-        if path.is_file() and _is_image(path) and not _already_registered(path):
+        if path.is_file() and _is_supported_receipt_file(path) and not _already_registered(path):
             logger.info(f"Reconciliation sweep found unregistered file: {path.name}")
             register_receipt(path)
 

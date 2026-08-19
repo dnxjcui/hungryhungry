@@ -18,7 +18,7 @@ from typing import Iterator
 from hungryhungry import config
 
 SCHEMA_PATH = Path(__file__).resolve().parent / "schema.sql"
-CURRENT_SCHEMA_VERSION = 4
+CURRENT_SCHEMA_VERSION = 6
 
 # Columns added after a table's initial CREATE TABLE IF NOT EXISTS shipped -
 # that statement is a no-op against an already-existing table, so a column
@@ -32,6 +32,10 @@ _ADDED_COLUMNS: dict[str, list[tuple[str, str]]] = {
     ],
     "transactions": [
         ("plaid_category_detailed", "TEXT"),
+    ],
+    "receipts": [
+        ("source_hash", "TEXT"),
+        ("duplicate_of_receipt_id", "INTEGER"),
     ],
 }
 
@@ -62,6 +66,24 @@ def _backfill_brokerage_kind(conn: sqlite3.Connection) -> None:
     )
 
 
+def _migrate_custom_categories_table(conn: sqlite3.Connection) -> None:
+    """custom_categories (flat, no hierarchy) was replaced by categories
+    (parent_id-based) - migrates any rows a user already added over to the
+    new table as top-level categories (preserving them, not losing data),
+    then drops the old table. Safe to run every time: no-ops once the old
+    table is gone."""
+    exists = conn.execute(
+        "SELECT name FROM sqlite_master WHERE type='table' AND name='custom_categories'"
+    ).fetchone()
+    if not exists:
+        return
+    conn.execute(
+        "INSERT OR IGNORE INTO categories (name) "
+        "SELECT name FROM custom_categories"
+    )
+    conn.execute("DROP TABLE custom_categories")
+
+
 def backup_db_file(db_path: Path | None = None) -> Path | None:
     """Copies finance.db (+ its WAL/SHM sidecar files, if present) to a
     timestamped backup before a risky/bulk write - same pattern as
@@ -90,6 +112,7 @@ def init_db(db_path: Path | None = None) -> None:
         conn.executescript(SCHEMA_PATH.read_text())
         _apply_added_columns(conn)
         _backfill_brokerage_kind(conn)
+        _migrate_custom_categories_table(conn)
         row = conn.execute("SELECT version FROM schema_version").fetchone()
         if row is None:
             conn.execute(

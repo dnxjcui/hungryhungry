@@ -6,16 +6,44 @@ CREATE TABLE IF NOT EXISTS schema_version (
     version INTEGER NOT NULL
 );
 
--- User-added categories, on top of the built-in fixed list in process_llm.py
--- (BUILTIN_CATEGORIES) - both are offered to the LLM when categorizing.
--- Deleting a row here only removes it from future categorization choices;
--- transactions already carrying that category string keep it (llm_category
--- is a free-text column, not a foreign key), consistent with never deleting
--- historical data.
-CREATE TABLE IF NOT EXISTS custom_categories (
+-- The full category tree: built-in seed categories (categories.py) plus
+-- anything the user or the LLM's suggestions added, all in one table so
+-- hierarchy (parent_id) works uniformly for both. parent_id NULL = a
+-- top-level category (e.g. "Food"); non-NULL = a child of that category
+-- (e.g. "Groceries" under "Food"). A transaction's llm_category can be
+-- either a parent or a child name - the LLM is asked to prefer the most
+-- specific node it's confident about (see process_llm.py's prompt).
+-- Deleting a row here only removes it from future pick-lists; transactions
+-- already carrying that category string keep it (llm_category is free
+-- text, not a foreign key), consistent with never deleting historical data.
+CREATE TABLE IF NOT EXISTS categories (
     id INTEGER PRIMARY KEY,
     name TEXT NOT NULL UNIQUE,
+    parent_id INTEGER REFERENCES categories(id),
     created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+-- Seed categories. Idempotent (INSERT OR IGNORE by the UNIQUE name), so this
+-- can just run on every init_db() call - if the user has since renamed or
+-- removed one of these via the UI, IGNORE means this never resurrects it.
+INSERT OR IGNORE INTO categories (name) VALUES
+    ('Food'), ('Transportation'), ('Utilities'), ('Entertainment'),
+    ('Shopping'), ('Health'), ('Housing'), ('Income'), ('Subscriptions'), ('Other');
+INSERT OR IGNORE INTO categories (name, parent_id)
+    SELECT 'Groceries', id FROM categories WHERE name = 'Food';
+INSERT OR IGNORE INTO categories (name, parent_id)
+    SELECT 'Dining', id FROM categories WHERE name = 'Food';
+
+-- A merchant -> category assignment the user has explicitly made (via the
+-- Categorization page's edit table), which then applies to every past AND
+-- future transaction from that merchant - future categorization checks
+-- this table first and skips the LLM entirely for a known merchant.
+CREATE TABLE IF NOT EXISTS merchant_category_rules (
+    id INTEGER PRIMARY KEY,
+    merchant_name TEXT NOT NULL UNIQUE,
+    category TEXT NOT NULL,
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP
 );
 
 CREATE TABLE IF NOT EXISTS plaid_items (
@@ -62,7 +90,15 @@ CREATE TABLE IF NOT EXISTS balance_history (
 
 CREATE TABLE IF NOT EXISTS receipts (
     id INTEGER PRIMARY KEY,
+    -- Despite the name, may point at a PDF as well as an image - kept as
+    -- image_path rather than renamed to avoid a wider refactor. Always a
+    -- date-prefixed random filename, never the original upload's name (see
+    -- receipt_watcher._pick_dest_path).
     image_path TEXT NOT NULL UNIQUE,
+    -- SHA-256 of the file's bytes at upload time - lets the HFS-folder
+    -- reconciliation sweep detect "already registered" without relying on
+    -- the (now-anonymized) filename.
+    source_hash TEXT,
     date DATE,
     date_source TEXT CHECK (date_source IN ('file_mtime', 'ocr', 'user')) DEFAULT 'file_mtime',
     uploaded_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -80,6 +116,14 @@ CREATE TABLE IF NOT EXISTS receipts (
     needs_review BOOLEAN NOT NULL DEFAULT 0,
     match_status TEXT CHECK (match_status IN ('unmatched', 'matched', 'manually_unmatched')) DEFAULT 'unmatched',
     match_confidence REAL,
+    -- Set when this receipt appears to be a re-upload of an existing,
+    -- already-processed receipt (same merchant + date + total - detected
+    -- right after parsing, see process_llm._check_duplicate_receipt).
+    -- Excluded from spend entirely and never auto-matched to a
+    -- transaction, so a duplicate upload can't add spend that was already
+    -- counted from the original. Kept (not deleted) so the user can review
+    -- and clear the flag on the Receipts page if it's a false positive.
+    duplicate_of_receipt_id INTEGER REFERENCES receipts(id),
     created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMP
 );
