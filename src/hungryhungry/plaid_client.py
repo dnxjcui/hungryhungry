@@ -14,6 +14,7 @@ import plaid
 from plaid.api import plaid_api
 from plaid.model.accounts_get_request import AccountsGetRequest
 from plaid.model.country_code import CountryCode
+from plaid.model.item_get_request import ItemGetRequest
 from plaid.model.item_public_token_exchange_request import (
     ItemPublicTokenExchangeRequest,
 )
@@ -79,6 +80,15 @@ def exchange_public_token(client: plaid_api.PlaidApi, public_token: str) -> dict
     return {"access_token": response.access_token, "item_id": response.item_id}
 
 
+def get_item(client: plaid_api.PlaidApi, access_token: str) -> dict:
+    """Looks up the item_id for an access token already on hand - used to
+    recover a plaid_items row if the exchange_public_token flow wrote the
+    .env token but failed before inserting the DB row (see docs/decisions.md)."""
+    request = ItemGetRequest(access_token=access_token)
+    response = client.item_get(request)
+    return {"item_id": response.item.item_id}
+
+
 def get_accounts(client: plaid_api.PlaidApi, access_token: str) -> list[dict]:
     request = AccountsGetRequest(access_token=access_token)
     response = client.accounts_get(request)
@@ -86,8 +96,15 @@ def get_accounts(client: plaid_api.PlaidApi, access_token: str) -> list[dict]:
 
 
 def sync_transactions(client: plaid_api.PlaidApi, access_token: str, cursor: str | None) -> dict:
-    """One page of /transactions/sync. Caller loops while has_more is True."""
-    request = TransactionsSyncRequest(access_token=access_token, cursor=cursor)
+    """One page of /transactions/sync. Caller loops while has_more is True.
+
+    cursor=None (first sync ever for this item) must OMIT the cursor kwarg
+    entirely - the SDK's model validation rejects an explicit cursor=None,
+    requiring str or nothing at all. Confirmed via a real first sync."""
+    kwargs = {"access_token": access_token}
+    if cursor is not None:
+        kwargs["cursor"] = cursor
+    request = TransactionsSyncRequest(**kwargs)
     response = client.transactions_sync(request)
     return {
         "added": [t.to_dict() for t in response.added],

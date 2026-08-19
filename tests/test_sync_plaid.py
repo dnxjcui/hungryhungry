@@ -4,6 +4,7 @@ import pytest
 
 from hungryhungry import config, sync_plaid
 from hungryhungry.db import db_setup
+from hungryhungry.sync_plaid import _map_account_type
 
 FAKE_ACCOUNT = {
     "account_id": "plaid-acct-1",
@@ -119,3 +120,17 @@ def test_run_sync_continues_after_one_institution_fails(isolated_env):
 
     assert summary.items_synced == 1  # Chase still succeeded
     assert len(summary.errors) == 1  # BofA's missing token was recorded, not raised
+
+
+def test_map_account_type_distinguishes_depository_subtypes():
+    """Confirmed via a real sync: Plaid's "depository" type alone doesn't
+    distinguish checking from savings - a real BofA savings account came
+    back as type=depository, subtype=savings, and was wrongly stored as
+    "checking" until this was fixed."""
+    assert _map_account_type("depository", "checking") == "checking"
+    assert _map_account_type("depository", "savings") == "savings"
+    assert _map_account_type("depository", None) == "checking"  # unknown subtype default
+    assert _map_account_type("credit", None) == "credit"
+    assert _map_account_type("investment", None) == "investment"
+    assert _map_account_type("loan", None) == "loan"
+    assert _map_account_type("unknown_type", None) == "other"

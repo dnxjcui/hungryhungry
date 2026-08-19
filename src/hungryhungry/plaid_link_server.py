@@ -125,33 +125,109 @@ def link_page(kind: str = "bank") -> str:
     return f"""
     <!doctype html>
     <html>
-    <head><meta charset="utf-8"><title>HungryHungry - Add {label}</title></head>
-    <body style="font-family: sans-serif; max-width: 500px; margin: 3em auto; text-align: center;">
+    <head>
+    <meta charset="utf-8">
+    <title>HungryHungry - Add {label}</title>
+    <style>
+        :root {{
+            --bg: #f4f5f7;
+            --card-bg: #ffffff;
+            --text: #1f2430;
+            --muted: #6b7280;
+            --brand: #2563eb;
+            --brand-hover: #1d4ed8;
+            --error: #dc2626;
+            --success: #16a34a;
+            --border: #e5e7eb;
+        }}
+        * {{ box-sizing: border-box; }}
+        html, body {{
+            height: 100%;
+            margin: 0;
+            background: var(--bg);
+            font-family: -apple-system, "Segoe UI", Roboto, sans-serif;
+            color: var(--text);
+        }}
+        body {{
+            display: flex;
+            align-items: center;
+            justify-content: center;
+        }}
+        .card {{
+            background: var(--card-bg);
+            border: 1px solid var(--border);
+            border-radius: 12px;
+            box-shadow: 0 4px 16px rgba(0, 0, 0, 0.06);
+            padding: 2.5em 2em;
+            width: 380px;
+            text-align: center;
+        }}
+        .card h2 {{
+            margin: 0 0 0.3em;
+            font-size: 1.3em;
+        }}
+        .card p.subtitle {{
+            margin: 0 0 1.5em;
+            color: var(--muted);
+            font-size: 0.9em;
+        }}
+        button {{
+            background: var(--brand);
+            color: white;
+            border: none;
+            border-radius: 8px;
+            padding: 0.7em 1.4em;
+            font-size: 1em;
+            font-weight: 600;
+            cursor: pointer;
+            transition: background 0.15s ease;
+        }}
+        button:hover {{ background: var(--brand-hover); }}
+        button:active {{ transform: translateY(1px); }}
+        #status {{
+            margin-top: 1.2em;
+            font-size: 0.9em;
+            color: var(--muted);
+            min-height: 1.2em;
+        }}
+        #status.error {{ color: var(--error); }}
+        #status.success {{ color: var(--success); }}
+    </style>
+    </head>
+    <body>
+    <div class="card">
     <h2>Add {label}</h2>
-    <button id="link-button" style="padding: 0.6em 1.2em; font-size: 1em;">Continue with Plaid</button>
+    <p class="subtitle">Securely connect through Plaid - your bank credentials never touch this app.</p>
+    <button id="link-button">Continue with Plaid</button>
     <p id="status"></p>
+    </div>
     <script src="https://cdn.plaid.com/link/v2/stable/link-initialize.js"></script>
     <script>
     const statusEl = document.getElementById("status");
     const kind = {json.dumps(kind)};
 
+    function setStatus(text, level) {{
+        statusEl.textContent = text;
+        statusEl.className = level || "";
+    }}
+
     async function startLink() {{
         try {{
-            statusEl.textContent = "Creating link token...";
+            setStatus("Creating link token...");
             const resp = await fetch("/create_link_token", {{
                 method: "POST",
                 headers: {{"Content-Type": "application/json"}},
                 body: JSON.stringify({{kind: kind}}),
             }});
             if (!resp.ok) {{
-                statusEl.textContent = "Failed to create link token (" + resp.status + "): " + await resp.text();
+                setStatus("Failed to create link token (" + resp.status + "): " + await resp.text(), "error");
                 return;
             }}
             const {{link_token}} = await resp.json();
             sessionStorage.setItem("hh_link_token", link_token);
             openHandler(link_token, null);
         }} catch (err) {{
-            statusEl.textContent = "Request failed: " + err;
+            setStatus("Request failed: " + err, "error");
         }}
     }}
 
@@ -160,7 +236,7 @@ def link_page(kind: str = "bank") -> str:
             token: token,
             onSuccess: async (public_token, metadata) => {{
                 try {{
-                    statusEl.textContent = "Exchanging token...";
+                    setStatus("Exchanging token...");
                     const institutionName = (metadata && metadata.institution && metadata.institution.name) || "Unknown Institution";
                     const exchangeResp = await fetch("/exchange_public_token", {{
                         method: "POST",
@@ -171,17 +247,17 @@ def link_page(kind: str = "bank") -> str:
                         }}),
                     }});
                     if (exchangeResp.ok) {{
-                        statusEl.textContent = "Linked " + institutionName + "! You can close this window and restart Streamlit.";
+                        setStatus("Linked " + institutionName + "! You can close this window and restart the app.", "success");
                     }} else {{
-                        statusEl.textContent = "Exchange failed (" + exchangeResp.status + "): " + await exchangeResp.text();
+                        setStatus("Exchange failed (" + exchangeResp.status + "): " + await exchangeResp.text(), "error");
                     }}
                 }} catch (err) {{
-                    statusEl.textContent = "Exchange request errored: " + err;
+                    setStatus("Exchange request errored: " + err, "error");
                 }}
                 sessionStorage.removeItem("hh_link_token");
             }},
             onExit: (err, metadata) => {{
-                if (err) {{ statusEl.textContent = "Link exited with error: " + JSON.stringify(err); }}
+                if (err) {{ setStatus("Link exited with error: " + JSON.stringify(err), "error"); }}
             }},
         }};
         if (receivedRedirectUri) {{
@@ -194,10 +270,10 @@ def link_page(kind: str = "bank") -> str:
         // Returning from the bank's OAuth login - resume the same session.
         const savedToken = sessionStorage.getItem("hh_link_token");
         if (savedToken) {{
-            statusEl.textContent = "Resuming after bank login...";
+            setStatus("Resuming after bank login...");
             openHandler(savedToken, window.location.href);
         }} else {{
-            statusEl.textContent = "Lost the Link session (sessionStorage was cleared) - close this window and try again.";
+            setStatus("Lost the Link session (sessionStorage was cleared) - close this window and try again.", "error");
         }}
     }} else {{
         document.getElementById("link-button").onclick = startLink;

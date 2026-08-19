@@ -41,8 +41,15 @@ def get_connection(db_path: Path | None = None) -> Iterator[sqlite3.Connection]:
     Sets WAL journal mode (so Streamlit can read while a batch job writes),
     enables foreign keys, sets a busy_timeout to ride out brief lock
     contention, and uses sqlite3.Row for dict-like row access.
+
+    Calls init_db() first (idempotent - CREATE TABLE IF NOT EXISTS) so the
+    schema always exists regardless of which entry point runs first. Found
+    the hard way: sqlite3.connect() silently creates an empty, schema-less
+    file if none exists, which then fails with "no such table" on first
+    real use rather than at startup - now impossible.
     """
     db_path = db_path or config.DB_PATH
+    init_db(db_path)
     conn = sqlite3.connect(db_path)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA journal_mode = WAL")

@@ -42,7 +42,7 @@ def _upsert_account(conn, account: dict, plaid_item_id: int) -> int:
         plaid_item_id,
         account.get("name"),
         account.get("official_name"),
-        _map_account_type(account.get("type")),
+        _map_account_type(account.get("type"), account.get("subtype")),
         account.get("subtype"),
         balances.get("current"),
         balances.get("available"),
@@ -81,9 +81,13 @@ def _upsert_account(conn, account: dict, plaid_item_id: int) -> int:
     return account_id
 
 
-def _map_account_type(plaid_type: str | None) -> str:
+def _map_account_type(plaid_type: str | None, plaid_subtype: str | None = None) -> str:
+    """Confirmed via a real sync: Plaid's "depository" type covers both
+    checking AND savings accounts - the subtype ("checking", "savings", ...)
+    is what actually distinguishes them, not the type alone."""
+    if plaid_type == "depository":
+        return "savings" if plaid_subtype == "savings" else "checking"
     mapping = {
-        "depository": "checking",
         "credit": "credit",
         "investment": "investment",
         "loan": "loan",
