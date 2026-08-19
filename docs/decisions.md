@@ -53,3 +53,38 @@ separately requires the redirect URI to be pre-registered in the Plaid
 Dashboard. Generated a self-signed cert for `https://localhost:8765` (see
 `docs/setup_plaid.md`) and registering the redirect URI is now a documented
 one-time manual step for the account owner.
+
+## 2026-08-18 — Native app shell (pywebview) instead of browser tabs
+
+User feedback after the fix above still worked, but poorly: a browser tab
+switch to link a bank felt disjointed, the plain unstyled helper page looked
+bad, and the self-signed cert's "Not secure" warning was visible and
+alarming. User explicitly asked to weigh options via `AskUserQuestion`
+rather than guess; chose "one native window for everything" over a
+smaller Link-only fix or full .exe packaging (deferred).
+
+Resulting design: `native_app.py` starts both backend servers as
+subprocesses and hosts the dashboard in a single chromeless `pywebview`
+window; "Add an Account" opens a second real native window rather than a
+browser tab. Streamlit and `native_app.py` are separate OS processes, so a
+button click can't call back into pywebview directly - rather than rely on
+pywebview's JS bridge reaching into Streamlit's sandboxed component iframe
+(unverified, awkward to test blind), used a simple file-based signal
+(`ipc.py`): Streamlit writes a small request file, `native_app.py` polls
+for it. Verified end-to-end on this machine: enumerated actual OS window
+titles (`EnumWindows` via PowerShell, since screenshots of native windows
+aren't available) and confirmed both "HungryHungry" and "Add Bank Account"
+windows genuinely opened from a simulated click.
+
+Also replaced the plain self-signed cert with one issued by a local
+`mkcert` CA, to eliminate the "Not secure" warning entirely rather than
+just documenting it as expected. Installing that CA into the OS trust store
+(`mkcert -install`) requires an interactive confirmation dialog - a genuine
+Windows security gate around trusting a new root CA that cannot be
+scripted - so this remains a one-time manual step for the user, same as the
+Plaid Dashboard redirect URI registration.
+
+Institution name is also no longer typed by the user at all - it's read
+back from Plaid Link's own `onSuccess` metadata after they pick a real
+institution in Plaid's own search UI, removing a field that was pure
+friction (Plaid already provides a better version of it).

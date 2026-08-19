@@ -26,14 +26,18 @@ See [docs/architecture.md](docs/architecture.md) for the full design, and
    ```
    python -m hungryhungry.db.db_setup
    ```
-5. Run both local dev servers (dashboard + the Plaid Link helper needed for
-   linking banks):
+5. One-time, if linking OAuth banks (Chase, BofA, etc.) — see
+   [docs/setup_plaid.md](docs/setup_plaid.md) for the full "One-time OAuth
+   setup" section: register `https://localhost:8765/link` in the Plaid
+   Dashboard, and run `mkcert -install` (interactive - installs a locally
+   trusted cert so no "Not secure" warning ever appears).
+6. Run the app:
    ```
-   bash scripts/run_dev_servers.sh
+   python scripts/launch_app.py
    ```
-   Ctrl+C stops both. Once at least one institution is linked, the dashboard
-   alone can be launched via the desktop shortcut created by
-   `scripts/create_desktop_shortcut.ps1` (Phase 6).
+   Starts both backend servers itself and opens the dashboard in a single
+   native window - nothing else to run manually. A desktop shortcut for
+   this will be added in Phase 6.
 
 For the nightly wake/sync/process automation and the receipt-upload setup
 (HFS + Tailscale), see [docs/windows_wake_sleep.md](docs/windows_wake_sleep.md)

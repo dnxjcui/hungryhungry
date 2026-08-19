@@ -1,50 +1,43 @@
-"""Plaid Link flow. Works for any institution Plaid Link supports - not
-limited to a fixed bank list.
+"""Add an account. No institution name to type - Plaid's own institution
+search (inside the window that opens) handles that; the real institution
+name comes back from Link's own metadata once you pick one. The only choice
+here is bank vs. investment account, because Plaid's API requires a single
+link_token to declare its product(s) upfront, and a checking-account bank
+and a pure brokerage like Fidelity don't share one - see
+plaid_link_server.py's module docstring for why.
 
-Opens Link in a real new browser tab (via the Plaid Link helper's own
-GET /link page) rather than embedding it in this page's iframe - OAuth
-institutions (Chase, BofA, most large US banks) redirect the whole tab to
-the bank's login page and back, and that redirect is silently blocked
-inside Streamlit's sandboxed components.html iframe, which left Link stuck
-on a loading spinner. See plaid_link_server.py's module docstring.
-
-Requires both local servers running (scripts/run_dev_servers.sh starts both):
-    - this Streamlit app
-    - the Plaid Link helper: uvicorn hungryhungry.plaid_link_server:app --port 8765
+When running under the native app shell (scripts/launch_app.py /
+hungryhungry.native_app), clicking a button here just drops a small request
+file that native_app.py's poll loop picks up and turns into a new native
+window - see ipc.py. If Streamlit is somehow running standalone (not via the
+native shell), the request file is still written but nothing will be
+polling it; docs/architecture.md documents the native shell as the primary
+way to run this app.
 """
-
-import urllib.parse
 
 import streamlit as st
 
+from hungryhungry import ipc
+
 st.set_page_config(page_title="Link Bank - HungryHungry")
-st.title("Link Bank")
+st.title("Add an Account")
 
-st.markdown(
-    "Make sure both dev servers are running: `bash scripts/run_dev_servers.sh`."
+st.write(
+    "Opens a separate window to securely log into your bank or brokerage "
+    "through Plaid. Works for any institution - search for it there."
 )
 
-institution_name = st.text_input(
-    "Institution name", placeholder="e.g. Bank of America, Chase, Fidelity, ..."
-)
-kind_label = st.selectbox(
-    "Account type",
-    options=["Checking / Savings / Credit Card", "Investments / Brokerage"],
-)
-kind = "bank" if kind_label.startswith("Checking") else "brokerage"
+col1, col2 = st.columns(2)
+with col1:
+    if st.button("Add a Bank Account", use_container_width=True):
+        ipc.request_open_link("bank")
+        st.success("Opening a window for Plaid Link...")
+with col2:
+    if st.button("Add an Investment Account", use_container_width=True):
+        ipc.request_open_link("brokerage")
+        st.success("Opening a window for Plaid Link...")
 
-if not institution_name.strip():
-    st.info("Enter an institution name above to continue.")
-else:
-    query = urllib.parse.urlencode({"institution_name": institution_name, "kind": kind})
-    link_url = f"https://localhost:8765/link?{query}"
-
-    st.write(f"Ready to link **{institution_name}** ({kind_label}).")
-    st.link_button("Open Plaid Link in a new tab", link_url)
-    st.caption(
-        "Opens in a real browser tab (required for banks that use OAuth login, "
-        "like Chase and Bank of America). The tab uses a self-signed local "
-        "cert, so your browser will warn about it once - see "
-        "docs/setup_plaid.md. Complete the login there, then come back and "
-        "restart Streamlit to pick up the newly linked account."
-    )
+st.caption(
+    "After linking, restart the app to pick up the newly linked account "
+    "(config.py only reads .env at startup)."
+)

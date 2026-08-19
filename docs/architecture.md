@@ -55,6 +55,18 @@
 | `receipt_watcher.py` | `watchdog` service watching the HFS folder, registers new receipts in the DB |
 | `locking.py` | `filelock` helper preventing a "Sync Now" click from colliding with the nightly batch |
 | `app.py` + `pages/` | Streamlit dashboard |
+| `native_app.py` | Native app shell (pywebview) - the primary way to run the app. Starts both backend servers, opens the dashboard in one chromeless window, and opens a second real native window per "Add an Account" click (see below) |
+| `ipc.py` | File-based signaling from the Streamlit subprocess to `native_app.py`'s process - Streamlit can't call back into pywebview directly since it runs as a separate OS process |
+
+### Why a native app shell, not just Streamlit-in-a-browser
+
+Plaid Link redirects the whole top-level window to OAuth banks' (Chase,
+BofA, etc.) own login pages and back. That redirect is silently blocked
+inside Streamlit's sandboxed `components.html` iframe - the original cause
+of Link getting stuck on a loading spinner. `native_app.py` (via
+`pywebview`) hosts the dashboard in one window and opens Link in a genuine
+second top-level window, which redirects normally. See `docs/decisions.md`
+for the full history, including the HTTPS/mkcert requirement this uncovered.
 
 ## Data flow: receipt double-counting prevention
 

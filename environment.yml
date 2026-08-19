@@ -25,3 +25,4 @@ dependencies:
   - pip:
       - plaid-python
       - pillow-heif
+      - pywebview

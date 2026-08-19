@@ -75,6 +75,7 @@ DB_PATH = REPO_ROOT / _get("DB_PATH", "data/finance.db")
 RECEIPTS_DATA_DIR = REPO_ROOT / "data" / "receipts"
 LOCKS_DIR = REPO_ROOT / "data" / "locks"
 LOGS_DIR = REPO_ROOT / "logs"
+IPC_DIR = REPO_ROOT / "data" / "ipc"
 
 # --- Nightly automation ---
 WAKE_TIME = _get("WAKE_TIME", "03:00")

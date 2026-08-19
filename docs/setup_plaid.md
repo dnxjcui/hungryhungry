@@ -22,25 +22,39 @@ redirects to the bank's own login page, then back. That requires:
    `"OAuth redirect URI must be configured in the developer dashboard"` -
    confirmed on this machine, this is a real one-time step only the account
    owner can do.
-2. **HTTPS for the redirect target.** Plaid rejects `http://` redirect URIs
-   even for localhost (`"redirect_uri must use HTTPS"` - also confirmed).
-   A self-signed cert for the Plaid Link helper server was generated once via:
+2. **HTTPS for the redirect target, trusted (no warnings).** Plaid rejects
+   `http://` redirect URIs even for localhost (`"redirect_uri must use
+   HTTPS"` - confirmed), and a plain self-signed cert triggers a "Not
+   secure" browser/webview warning. Using
+   [mkcert](https://github.com/FiloSottile/mkcert) instead avoids the
+   warning entirely by installing a local CA into the OS trust store, then
+   issuing a cert signed by it:
+   ```
+   # one-time: download mkcert (already done on this machine, via gh release download)
+   # then install its local CA into the trust store - INTERACTIVE, must be run
+   # by a real logged-in user, not from an automated/non-interactive shell:
+   mkcert -install
+   ```
+   `mkcert -install` pops up a Windows confirmation dialog ("Do you want to
+   install this certificate?") - this is a genuine OS security gate around
+   installing a trusted root CA, and cannot be scripted or clicked through
+   non-interactively. **This is the one manual step required.**
+   Then generate the localhost cert (already done on this machine):
    ```
    mkdir -p data/certs
-   MSYS_NO_PATHCONV=1 openssl req -x509 -newkey rsa:2048 -nodes \
-     -keyout data/certs/localhost-key.pem \
-     -out data/certs/localhost-cert.pem \
-     -days 825 -subj "/CN=localhost" \
-     -addext "subjectAltName=DNS:localhost,IP:127.0.0.1"
+   mkcert -cert-file data/certs/localhost-cert.pem \
+          -key-file data/certs/localhost-key.pem \
+          localhost 127.0.0.1
    ```
-   (`data/` is gitignored - each machine running this needs its own cert,
-   regenerated with the command above if missing.)
-   `scripts/run_dev_servers.sh` passes this cert to uvicorn automatically.
-3. **Trust the cert in your browser once.** Since it's self-signed, the
-   first visit to `https://localhost:8765` will show a security warning -
-   click through it ("Advanced > Proceed to localhost"). Doing this once at
-   `https://localhost:8765/docs` before using Link avoids hitting the
-   warning mid-OAuth-flow.
+   (`data/` is gitignored - each machine running this needs its own
+   `mkcert -install` + cert generation.) `scripts/run_dev_servers.sh` and
+   `native_app.py` both pass this cert to uvicorn automatically.
+3. **Until `mkcert -install` is done**, the cert is signed by an untrusted
+   CA and Link windows will show a certificate error instead of the real
+   page (confirmed: no request reaches the server log when this happens -
+   it's blocked client-side before the HTTP layer). After running
+   `mkcert -install` once, no warning appears anywhere, ever, for any
+   `https://localhost:*` page this app serves.
 
 ## Running the Link flow (any institution)
 
@@ -49,39 +63,47 @@ linked. The access token's `.env` var name is derived automatically from the
 institution name (see `config.env_var_for_institution`), e.g. "Bank of
 America" → `PLAID_ACCESS_TOKEN_BANK_OF_AMERICA`.
 
-1. Start both local dev servers: `bash scripts/run_dev_servers.sh` (starts
-   the Plaid Link helper on https://localhost:8765 and the Streamlit
-   dashboard on http://localhost:8501; Ctrl+C stops both).
-2. Open http://localhost:8501, go to **Link Bank** in the sidebar.
-3. Type the institution name, pick the account type (bank vs.
-   brokerage/investments — determines which Plaid product is requested),
-   and click **"Open Plaid Link in a new tab"**.
-4. A real browser tab opens (`https://localhost:8765/link?...`) — click
-   "Open Plaid Link" there, then complete the real login. This has to be a
-   real top-level tab, not an embedded widget: OAuth banks redirect the
-   whole tab to their own login page and back, which a sandboxed iframe
-   silently blocks (this was the original "stuck on loading" bug — see
-   `docs/decisions.md`).
-5. On success the token is written to `.env` and a `plaid_items` row is
-   inserted automatically; the tab shows "Linked!".
-6. **Restart Streamlit** afterward so `config.py` picks up the newly written
-   `.env` var (it's only read at process start) — repeat steps 2-6 for each
+1. Run `python scripts/launch_app.py` (from the `hungryhungry` conda env) —
+   this is the primary way to run HungryHungry. It starts both backend
+   servers itself and opens the dashboard in a single native window; no
+   manual server-juggling, no browser tabs for the main app.
+2. In that window, go to **Add an Account** in the sidebar and click **"Add
+   a Bank Account"** or **"Add an Investment Account"** — no institution
+   name to type; that choice only determines which Plaid product
+   (`transactions` vs. `investments`) gets requested, since Plaid's API
+   requires that upfront and a checking-account bank and a pure brokerage
+   like Fidelity don't share one.
+3. A second native window opens (`native_app.py`'s IPC poll loop reacts to
+   the button click - see `ipc.py`) showing Plaid's own institution search.
+   Pick the real institution there and complete the real login — this has
+   to be a genuine top-level window, not an embedded widget: OAuth banks
+   redirect the whole window to their own login page and back, which a
+   sandboxed iframe silently blocks (the original "stuck on loading" bug —
+   see `docs/decisions.md`).
+4. On success, the real institution name (from Plaid Link's own metadata,
+   not anything typed) is used to derive the `.env` var, the token is
+   written there, and a `plaid_items` row is inserted automatically; the
+   window shows "Linked!".
+5. **Restart the app** afterward so `config.py` picks up the newly written
+   `.env` var (it's only read at process start) — repeat steps 2-5 for each
    additional institution.
+
+(`scripts/run_dev_servers.sh` still exists for headless/browser-based
+testing without the native shell, e.g. while iterating on backend code, but
+`launch_app.py` is the documented way to actually use the app.)
 
 ## Troubleshooting
 
-- **Stuck on a loading spinner after picking a bank**: almost always means
-  Link is running inside an iframe instead of a real tab (see step 4 above),
-  or the redirect URI isn't registered / isn't HTTPS (see "One-time OAuth
-  setup" above — Plaid returns a clear `INVALID_FIELD` error in that case,
-  visible in the `/link` page's status text and in the uvicorn server log).
-- **`redirect_uri must use HTTPS`**: the self-signed cert wasn't found or
-  `run_dev_servers.sh` didn't pick it up — confirm `data/certs/localhost-*.pem`
-  exist (regenerate per "One-time OAuth setup" above if not).
+- **Certificate error instead of the real Link page**: `mkcert -install`
+  hasn't been run yet (or wasn't completed) — see "One-time OAuth setup"
+  above. Confirmed on this machine: when the cert is untrusted, no request
+  reaches the server log at all (blocked client-side before the HTTP layer).
+- **Stuck on a loading spinner after picking a bank**: means Link ended up
+  in an iframe instead of a real window somehow, or the redirect URI isn't
+  registered (Plaid returns a clear `INVALID_FIELD` error in that case,
+  visible in the Link window's status text and in the uvicorn server log).
 - **`OAuth redirect URI must be configured in the developer dashboard`**:
   `https://localhost:8765/link` hasn't been added to the Plaid Dashboard's
-  Allowed redirect URIs yet (step 1 above).
-- **Browser security warning on `https://localhost:8765`**: expected, it's a
-  self-signed cert for local dev only — click through it once.
+  Allowed redirect URIs yet (step 1 of "One-time OAuth setup").
 - **`ITEM_LOGIN_REQUIRED`**: re-run the Link flow for that institution in
   Plaid's "update mode" to re-authenticate (not yet automated).
