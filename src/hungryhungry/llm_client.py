@@ -51,26 +51,42 @@ def chat_json(system_prompt: str, user_prompt: str, model: str | None = None) ->
     content = response.choices[0].message.content
 
     try:
-        return json.loads(content)
+        parsed = json.loads(content)
+        # Every caller's prompt asks for a JSON OBJECT of a specific shape
+        # (e.g. {"items_pass1": [...], ...}), but a small model sometimes
+        # emits a bare JSON array instead (confirmed by a real crash - a
+        # caller's response.get(...) blew up with 'list' object has no
+        # attribute 'get'). Treated the same as invalid JSON: retry with a
+        # stricter instruction rather than handing a caller a shape it
+        # never asked for and can't safely use.
+        if not isinstance(parsed, dict):
+            raise json.JSONDecodeError("expected a JSON object, got " + type(parsed).__name__, content, 0)
+        return parsed
     except json.JSONDecodeError:
-        logger.warning("Model returned non-JSON, retrying once with a stricter prompt")
+        logger.warning("Model returned non-JSON (or the wrong JSON shape), retrying once with a stricter prompt")
 
     messages.append({"role": "assistant", "content": content})
     messages.append(
         {
             "role": "user",
-            "content": "That was not valid JSON. Return ONLY a single valid JSON object, "
-            "with no markdown formatting, no code fences, and no explanation.",
+            "content": "That was not a single valid JSON object. Return ONLY a single valid "
+            "JSON object (not an array, not text) matching the exact shape requested, with "
+            "no markdown formatting, no code fences, and no explanation.",
         }
     )
     retry_response = client.chat.completions.create(model=model, messages=messages)
     retry_content = retry_response.choices[0].message.content
 
     try:
-        return json.loads(retry_content)
+        retry_parsed = json.loads(retry_content)
+        if not isinstance(retry_parsed, dict):
+            raise json.JSONDecodeError(
+                "expected a JSON object, got " + type(retry_parsed).__name__, retry_content, 0
+            )
+        return retry_parsed
     except json.JSONDecodeError as exc:
         raise LLMJSONError(
-            f"Model did not return valid JSON after retry: {retry_content!r}"
+            f"Model did not return a valid JSON object after retry: {retry_content!r}"
         ) from exc
 
 

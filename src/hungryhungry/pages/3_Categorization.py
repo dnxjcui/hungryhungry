@@ -105,44 +105,44 @@ else:
 st.divider()
 st.subheader("Manage Categories")
 st.caption(
-    "Each category toggles independently - deactivating one reassigns its "
-    "current transactions/items to its immediate parent (or \"Other\" if "
-    "it's top-level); reactivating moves them back. Nothing is ever deleted."
+    "Click a category to toggle it - deactivating reassigns its current "
+    "transactions/items to its immediate parent (or \"Other\" if it's "
+    "top-level); reactivating moves them back. Nothing is ever deleted. "
+    "Indented chips (↳) are children of the top-level chip before them."
+)
+st.markdown(
+    "<style>div[data-testid='stButton'] button {border-radius: 999px; "
+    "padding: 0.25rem 1rem;}</style>",
+    unsafe_allow_html=True,
 )
 
 management_tree = categories.get_category_tree(include_inactive=True)
+chips: list[dict] = []
 for parent in management_tree:
-    pc1, pc2 = st.columns([5, 1])
-    label = parent["name"] if parent["is_active"] else f"~~{parent['name']}~~ (inactive)"
-    pc1.markdown(f"**{label}**")
-    if pc2.button(
-        "Deactivate" if parent["is_active"] else "Reactivate",
-        key=f"toggle_cat_{parent['id']}",
-        width="stretch",
-    ):
-        if parent["is_active"]:
-            result = categories.deactivate_category(parent["id"])
-        else:
-            result = categories.reactivate_category(parent["id"])
-        st.session_state["category_toggle_result"] = (parent["name"], not parent["is_active"], result)
-        st.rerun()
+    chips.append({"id": parent["id"], "name": parent["name"], "is_active": parent["is_active"], "child": False})
+    for child in parent["children"]:
+        chips.append({"id": child["id"], "name": child["name"], "is_active": child["is_active"], "child": True})
 
-    if parent["children"]:
-        for child in parent["children"]:
-            cc1, cc2 = st.columns([5, 1])
-            child_label = child["name"] if child["is_active"] else f"~~{child['name']}~~ (inactive)"
-            cc1.markdown(f"&nbsp;&nbsp;&nbsp;&nbsp;{child_label}", unsafe_allow_html=True)
-            if cc2.button(
-                "Deactivate" if child["is_active"] else "Reactivate",
-                key=f"toggle_cat_{child['id']}",
-                width="stretch",
-            ):
-                if child["is_active"]:
-                    result = categories.deactivate_category(child["id"])
-                else:
-                    result = categories.reactivate_category(child["id"])
-                st.session_state["category_toggle_result"] = (child["name"], not child["is_active"], result)
-                st.rerun()
+_CHIPS_PER_ROW = 6
+for row_start in range(0, len(chips), _CHIPS_PER_ROW):
+    row_chips = chips[row_start : row_start + _CHIPS_PER_ROW]
+    row_cols = st.columns(_CHIPS_PER_ROW)
+    for col, chip in zip(row_cols, row_chips):
+        icon = "●" if chip["is_active"] else "○"
+        prefix = "↳ " if chip["child"] else ""
+        label = f"{prefix}{icon} {chip['name']}"
+        if col.button(
+            label,
+            key=f"toggle_cat_{chip['id']}",
+            type="primary" if chip["is_active"] else "secondary",
+            width="stretch",
+        ):
+            if chip["is_active"]:
+                result = categories.deactivate_category(chip["id"])
+            else:
+                result = categories.reactivate_category(chip["id"])
+            st.session_state["category_toggle_result"] = (chip["name"], not chip["is_active"], result)
+            st.rerun()
 
 if "add_category_result" in st.session_state:
     added_name, error = st.session_state.pop("add_category_result")

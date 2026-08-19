@@ -220,10 +220,10 @@ else:
 st.divider()
 st.subheader("All Receipts")
 st.caption(
-    "Expand a receipt to see its full itemized breakdown - every line item, "
-    "category, and price - plus Remove (soft-deletes it, excluding it from "
-    "your spend without losing it) and Reprocess (re-runs OCR/parsing on "
-    "just this one receipt, e.g. after fixing a categorization issue)."
+    "Click a row to select it, then use **Show items** below to expand its "
+    "full itemized breakdown - every line item, category, and price - plus "
+    "Remove (soft-deletes it, excluding it from your spend without losing "
+    "it) and Reprocess (re-runs OCR/parsing on just this one receipt)."
 )
 
 with db_setup.get_connection() as conn:
@@ -236,64 +236,90 @@ with db_setup.get_connection() as conn:
 if not all_receipts:
     st.caption("No receipts uploaded yet.")
 else:
-    for r in all_receipts:
+    receipts_df = pd.DataFrame(
+        [
+            {
+                "Date": r["date"],
+                "Merchant": r["llm_merchant_name"] or "(not processed yet)",
+                "Total": r["llm_receipt_total"],
+                "Processed": bool(r["llm_processed"]),
+                "Has discrepancy": bool(r["has_discrepancy"]),
+                "Match status": r["match_status"],
+                "Removed": bool(r["is_removed"]),
+            }
+            for r in all_receipts
+        ]
+    )
+    selection = st.dataframe(
+        receipts_df,
+        hide_index=True,
+        width="stretch",
+        column_config={"Total": st.column_config.NumberColumn(format="$%.2f")},
+        on_select="rerun",
+        selection_mode="single-row",
+        key="all_receipts_table",
+    )
+
+    selected_rows = selection["selection"]["rows"]
+    if not selected_rows:
+        st.caption("Select a row above to see its items and actions.")
+    else:
+        r = all_receipts[selected_rows[0]]
         removed_tag = " (removed)" if r["is_removed"] else ""
-        header = (
-            f"{r['date']} - {r['llm_merchant_name'] or '(not processed yet)'} - "
-            f"${r['llm_receipt_total'] or 0:,.2f} - {r['match_status']}{removed_tag}"
+        st.markdown(
+            f"**{r['date']} - {r['llm_merchant_name'] or '(not processed yet)'} - "
+            f"${r['llm_receipt_total'] or 0:,.2f}{removed_tag}**"
         )
-        with st.expander(header):
-            with db_setup.get_connection() as item_conn:
-                items = item_conn.execute(
-                    "SELECT item_name, category, price_final, quantity, verification_status "
-                    "FROM receipt_items WHERE receipt_id = ? ORDER BY sort_order",
-                    (r["id"],),
-                ).fetchall()
 
-            if not items:
-                st.caption(
-                    "No items parsed yet." if not r["llm_processed"] else "No items on this receipt."
-                )
-            else:
-                st.dataframe(
-                    pd.DataFrame(
-                        [
-                            {
-                                "Item": i["item_name"],
-                                "Category": i["category"] or "(uncategorized)",
-                                "Qty": i["quantity"],
-                                "Price": i["price_final"],
-                                "Status": i["verification_status"],
-                            }
-                            for i in items
-                        ]
-                    ),
-                    hide_index=True,
-                    width="stretch",
-                    column_config={"Price": st.column_config.NumberColumn(format="$%.2f")},
-                )
+        with db_setup.get_connection() as item_conn:
+            items = item_conn.execute(
+                "SELECT item_name, category, price_final, quantity, verification_status "
+                "FROM receipt_items WHERE receipt_id = ? ORDER BY sort_order",
+                (r["id"],),
+            ).fetchall()
 
-            ac1, ac2 = st.columns(2)
-            if not r["is_removed"]:
-                if ac1.button("Remove", key=f"remove_receipt_{r['id']}"):
-                    receipt_watcher.remove_receipt(r["id"])
-                    st.session_state["receipt_action_result"] = (
-                        f"Removed the {r['date']} receipt from {r['llm_merchant_name'] or 'this merchant'}."
+        if not items:
+            st.caption("No items parsed yet." if not r["llm_processed"] else "No items on this receipt.")
+        else:
+            st.dataframe(
+                pd.DataFrame(
+                    [
+                        {
+                            "Item": i["item_name"],
+                            "Category": i["category"] or "(uncategorized)",
+                            "Qty": i["quantity"],
+                            "Price": i["price_final"],
+                            "Status": i["verification_status"],
+                        }
+                        for i in items
+                    ]
+                ),
+                hide_index=True,
+                width="stretch",
+                column_config={"Price": st.column_config.NumberColumn(format="$%.2f")},
+            )
+
+        ac1, ac2 = st.columns(2)
+        if not r["is_removed"]:
+            if ac1.button("Remove", key=f"remove_receipt_{r['id']}"):
+                receipt_watcher.remove_receipt(r["id"])
+                st.session_state["receipt_action_result"] = (
+                    f"Removed the {r['date']} receipt from {r['llm_merchant_name'] or 'this merchant'}."
+                )
+                st.rerun()
+            if r["llm_processed"] and ac2.button("Reprocess", key=f"reprocess_receipt_{r['id']}"):
+                receipt_watcher.reprocess_receipt(r["id"])
+                st.session_state["receipt_action_result"] = (
+                    "Moved back to pending - click Categorize Now on Overview to reprocess it."
+                )
+                st.rerun()
+        else:
+            if ac1.button("Restore", key=f"restore_receipt_{r['id']}"):
+                with db_setup.get_connection() as restore_conn:
+                    restore_conn.execute(
+                        "UPDATE receipts SET is_removed = 0, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+                        (r["id"],),
                     )
-                    st.rerun()
-                if r["llm_processed"] and ac2.button("Reprocess", key=f"reprocess_receipt_{r['id']}"):
-                    receipt_watcher.reprocess_receipt(r["id"])
-                    st.session_state["receipt_action_result"] = (
-                        "Moved back to pending - click Categorize Now on Overview to reprocess it."
-                    )
-                    st.rerun()
-            else:
-                if ac1.button("Restore", key=f"restore_receipt_{r['id']}"):
-                    with db_setup.get_connection() as restore_conn:
-                        restore_conn.execute(
-                            "UPDATE receipts SET is_removed = 0, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
-                            (r["id"],),
-                        )
-                        restore_conn.commit()
-                    st.session_state["receipt_action_result"] = "Restored."
-                    st.rerun()
+                    restore_conn.commit()
+                st.session_state["receipt_action_result"] = "Restored."
+                st.rerun()

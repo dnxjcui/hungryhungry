@@ -17,6 +17,7 @@ from __future__ import annotations
 import datetime as dt
 import difflib
 import json
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -28,6 +29,30 @@ from hungryhungry.logging_setup import get_logger
 logger = get_logger(__name__)
 
 BATCH_SIZE = 20
+
+
+def _coerce_float(value) -> float | None:
+    """Every prompt asks the LLM for numeric JSON values (price, total, tax),
+    but a small model sometimes emits a numeric-looking STRING instead (e.g.
+    "12.99" or "$12.99") - confirmed by a real crash where a receipt's total
+    got stored as text (SQLite's REAL column affinity only converts a
+    TEXT value if it's an unambiguous number - "$12.99" isn't) and a later
+    float comparison blew up with 'unsupported operand type(s) for -: float
+    and str'. Used everywhere an LLM-reported number gets stored or compared
+    against, so a stray string degrades into a clean float (stripping
+    currency symbols/commas) or None, never corrupts the database or crashes
+    downstream arithmetic."""
+    if value is None:
+        return None
+    if isinstance(value, (int, float)):
+        return float(value)
+    if isinstance(value, str):
+        cleaned = re.sub(r"[^0-9.\-]", "", value)
+        try:
+            return float(cleaned) if cleaned else None
+        except ValueError:
+            return None
+    return None
 
 
 def _render_category_tree_for_prompt() -> str:
@@ -404,8 +429,8 @@ def _resolve_item(item1: dict | None, item2: dict | None) -> dict:
     totals; anything else is held for manual review, per the explicit
     'flag and hold from totals' design decision (docs/decisions.md)."""
     name = (item1 or item2 or {}).get("name", "Unknown item")
-    price1 = (item1 or {}).get("price")
-    price2 = (item2 or {}).get("price")
+    price1 = _coerce_float((item1 or {}).get("price"))
+    price2 = _coerce_float((item2 or {}).get("price"))
     quantity = (item1 or item2 or {}).get("quantity", 1)
     # Category is a semantic judgment, not an OCR reading - the two passes
     # aren't expected to disagree on it the way they can on price, so just
@@ -462,6 +487,7 @@ def _check_duplicate_receipt(conn, receipt_id: int, merchant_name: str | None, d
     strict (exact date, near-exact total) since this decides whether real
     spend gets silently excluded - a loose match risks hiding a genuinely
     separate purchase that happens to be similar."""
+    total = _coerce_float(total)
     if not merchant_name or not date or total is None:
         return None
 
@@ -488,9 +514,14 @@ def _check_duplicate_receipt(conn, receipt_id: int, merchant_name: str | None, d
             and normalized_candidate not in normalized_target
         ):
             continue
-        if candidate["llm_receipt_total"] is None:
+        # Coerced defensively, not just at write time - a row inserted
+        # before this fix existed could still hold a stray numeric-looking
+        # string in the database, and this must never crash the whole
+        # batch over one old bad value.
+        candidate_total = _coerce_float(candidate["llm_receipt_total"])
+        if candidate_total is None:
             continue
-        if abs(candidate["llm_receipt_total"] - total) <= 0.01:
+        if abs(candidate_total - total) <= 0.01:
             return candidate["id"]
     return None
 
@@ -554,8 +585,8 @@ def parse_receipts(conn) -> tuple[int, list[str]]:
         # (it's real spend, no OCR-pass discrepancy applies to a single
         # printed number) - categorized under "Other" since tax isn't
         # attributable to any one item's category.
-        tax = response.get("tax")
-        if isinstance(tax, (int, float)) and tax > 0:
+        tax = _coerce_float(response.get("tax"))
+        if tax is not None and tax > 0:
             conn.execute(
                 "INSERT INTO receipt_items (receipt_id, item_name, category, price_pass1, "
                 "price_pass2, price_final, quantity, has_discrepancy, verification_status, "
@@ -571,13 +602,14 @@ def parse_receipts(conn) -> tuple[int, list[str]]:
                 ),
             )
 
+        receipt_total = _coerce_float(response.get("total"))
         conn.execute(
             "UPDATE receipts SET llm_processed=1, llm_processed_at=CURRENT_TIMESTAMP, "
             "llm_merchant_name=?, llm_receipt_total=?, llm_raw_response=?, has_discrepancy=?, "
             "needs_review=?, updated_at=CURRENT_TIMESTAMP WHERE id=?",
             (
                 response.get("merchant_name"),
-                response.get("total"),
+                receipt_total,
                 json.dumps(response),
                 has_discrepancy,
                 has_discrepancy,
@@ -588,7 +620,7 @@ def parse_receipts(conn) -> tuple[int, list[str]]:
         receipt_watcher.move_to_processed(conn, row["id"], row["image_path"])
 
         duplicate_of = _check_duplicate_receipt(
-            conn, row["id"], response.get("merchant_name"), row["date"], response.get("total")
+            conn, row["id"], response.get("merchant_name"), row["date"], receipt_total
         )
         if duplicate_of is not None:
             # match_status='manually_unmatched' (not 'unmatched') is what
