@@ -1,0 +1,51 @@
+.projections-page h1 {
+  margin-bottom: 0;
+}
+
+.projections-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 1.5rem;
+}
+
+.period-selector {
+  display: flex;
+  gap: 0.25rem;
+}
+
+.period-btn {
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  color: var(--text-secondary);
+  padding: 0.3rem 0.75rem;
+  font-size: 0.85rem;
+  transition: background var(--transition), color var(--transition);
+}
+
+.period-btn:hover {
+  background: var(--bg-tertiary);
+}
+
+.period-btn.active {
+  background: var(--accent-muted);
+  color: var(--text-primary);
+  border-color: var(--accent);
+}
+
+.chart-container {
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 1rem 0.5rem 0.5rem 0;
+}
+
+.text-muted {
+  color: var(--text-muted);
+}
+
+.loading-text {
+  color: var(--text-muted);
+  padding: 2rem 0;
+}

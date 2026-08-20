@@ -31,9 +31,10 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-# --- API routers are mounted here as they're built (Phases 2-6) ---
-# from hungryhungry.api.analytics_router import router as analytics_router
-# app.include_router(analytics_router, prefix="/api")
+from hungryhungry.api.analytics_router import accounts_router, router as analytics_router
+
+app.include_router(analytics_router, prefix="/api")
+app.include_router(accounts_router, prefix="/api")
 
 
 # --- React SPA static serving ---

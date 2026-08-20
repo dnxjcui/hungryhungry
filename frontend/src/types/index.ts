@@ -3,7 +3,14 @@ export interface Account {
   type: string;
   subtype: string | null;
   current_balance: number | null;
+  available_balance: number | null;
+  mask: string | null;
   institution_name: string;
+}
+
+export interface BalanceHistoryPoint {
+  date: string;
+  balance: number;
 }
 
 export interface LastSync {
