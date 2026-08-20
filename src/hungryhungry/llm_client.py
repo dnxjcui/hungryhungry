@@ -90,6 +90,21 @@ def chat_json(system_prompt: str, user_prompt: str, model: str | None = None) ->
         ) from exc
 
 
+def set_keep_alive(duration: str = "1m", model: str | None = None) -> None:
+    """Tells Ollama to keep the model loaded for `duration` (e.g. "1m").
+    Uses the native /api/chat endpoint since keep_alive isn't reliably
+    passed through the OpenAI-compatible endpoint."""
+    model = model or config.OLLAMA_MODEL
+    try:
+        requests.post(
+            f"{_OLLAMA_NATIVE_BASE_URL}/api/chat",
+            json={"model": model, "messages": [], "keep_alive": duration},
+            timeout=10,
+        )
+    except requests.RequestException as exc:
+        logger.warning(f"Failed to set keep_alive (non-fatal): {exc}")
+
+
 def unload_model(model: str | None = None) -> None:
     """Forces Ollama to drop the model from RAM/VRAM immediately.
 

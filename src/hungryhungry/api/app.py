@@ -35,6 +35,7 @@ from hungryhungry.api.analytics_router import accounts_router, router as analyti
 from hungryhungry.api.batch_router import router as batch_router
 from hungryhungry.api.categories_router import router as categories_router, rules_router
 from hungryhungry.api.sync_router import router as sync_router
+from hungryhungry.api.receipts_router import router as receipts_router
 from hungryhungry.api.transactions_router import router as transactions_router
 
 app.include_router(analytics_router, prefix="/api")
@@ -44,6 +45,7 @@ app.include_router(batch_router, prefix="/api")
 app.include_router(categories_router, prefix="/api")
 app.include_router(rules_router, prefix="/api")
 app.include_router(transactions_router, prefix="/api")
+app.include_router(receipts_router, prefix="/api")
 
 
 # --- React SPA static serving ---

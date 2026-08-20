@@ -1,0 +1,118 @@
+.dup-compare {
+  margin-bottom: 1.5rem;
+}
+
+.dup-nav {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 0.75rem;
+}
+
+.dup-counter {
+  font-size: 0.85rem;
+  color: var(--text-muted);
+}
+
+.dup-arrows {
+  display: flex;
+  gap: 0.25rem;
+}
+
+.dup-arrows button {
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  color: var(--text-secondary);
+  padding: 0.25rem 0.6rem;
+  font-size: 0.8rem;
+}
+
+.dup-arrows button:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.dup-side-by-side {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 1rem;
+  margin-bottom: 1rem;
+}
+
+.dup-card {
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 1rem;
+}
+
+.dup-card h3 {
+  margin-bottom: 0.5rem;
+  font-size: 0.9rem;
+  color: var(--text-muted);
+}
+
+.dup-image-box {
+  background: var(--bg-primary);
+  border-radius: var(--radius-sm);
+  overflow: hidden;
+  margin-bottom: 0.75rem;
+  max-height: 300px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.dup-image-box img {
+  max-width: 100%;
+  max-height: 300px;
+  object-fit: contain;
+}
+
+.dup-info {
+  font-size: 0.9rem;
+}
+
+.dup-total {
+  font-size: 1.1rem;
+  font-weight: 600;
+  margin-top: 0.25rem;
+}
+
+.dup-actions {
+  display: flex;
+  gap: 0.75rem;
+  justify-content: center;
+}
+
+.dup-btn {
+  padding: 0.5rem 1.5rem;
+  border-radius: var(--radius);
+  font-size: 0.9rem;
+  border: none;
+  font-weight: 500;
+  transition: background var(--transition);
+}
+
+.dup-btn.confirm {
+  background: var(--danger);
+  color: #fff;
+}
+
+.dup-btn.confirm:hover {
+  background: var(--danger-hover);
+}
+
+.dup-btn.reject {
+  background: var(--success);
+  color: #fff;
+}
+
+.dup-btn.reject:hover {
+  background: #2ea043;
+}
+
+.text-muted {
+  color: var(--text-muted);
+}

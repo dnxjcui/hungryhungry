@@ -1,0 +1,123 @@
+import { useState } from "react";
+import { apiPost } from "../../api/client";
+import "./DuplicateCompare.css";
+
+interface DuplicatePair {
+  id: number;
+  date: string | null;
+  llm_merchant_name: string | null;
+  llm_receipt_total: number | null;
+  original_id: number;
+  original_date: string | null;
+  original_merchant: string | null;
+  original_total: number | null;
+}
+
+function fmt(n: number | null): string {
+  if (n == null) return "--";
+  return n.toLocaleString("en-US", { style: "currency", currency: "USD" });
+}
+
+interface Props {
+  duplicates: DuplicatePair[];
+  onRefresh: () => void;
+}
+
+export default function DuplicateCompare({ duplicates, onRefresh }: Props) {
+  const [idx, setIdx] = useState(0);
+
+  if (duplicates.length === 0) {
+    return <p className="text-muted">No possible duplicates right now.</p>;
+  }
+
+  const pair = duplicates[idx];
+
+  const handleConfirm = async () => {
+    await apiPost(`/receipts/${pair.id}/confirm-duplicate`);
+    if (duplicates.length <= 1) {
+      onRefresh();
+    } else {
+      setIdx((i) => Math.min(i, duplicates.length - 2));
+      onRefresh();
+    }
+  };
+
+  const handleReject = async () => {
+    await apiPost(`/receipts/${pair.id}/reject-duplicate`);
+    if (duplicates.length <= 1) {
+      onRefresh();
+    } else {
+      setIdx((i) => Math.min(i, duplicates.length - 2));
+      onRefresh();
+    }
+  };
+
+  return (
+    <div className="dup-compare">
+      <div className="dup-nav">
+        <span className="dup-counter">
+          {idx + 1} of {duplicates.length}
+        </span>
+        {duplicates.length > 1 && (
+          <div className="dup-arrows">
+            <button
+              disabled={idx === 0}
+              onClick={() => setIdx((i) => i - 1)}
+            >
+              &larr; Prev
+            </button>
+            <button
+              disabled={idx >= duplicates.length - 1}
+              onClick={() => setIdx((i) => i + 1)}
+            >
+              Next &rarr;
+            </button>
+          </div>
+        )}
+      </div>
+
+      <div className="dup-side-by-side">
+        <div className="dup-card">
+          <h3>Flagged Receipt</h3>
+          <div className="dup-image-box">
+            <img
+              src={`/api/receipts/${pair.id}/image`}
+              alt="Flagged receipt"
+              loading="lazy"
+            />
+          </div>
+          <div className="dup-info">
+            <div>{pair.llm_merchant_name ?? "Unknown"}</div>
+            <div className="text-muted">{pair.date ?? "--"}</div>
+            <div className="dup-total">{fmt(pair.llm_receipt_total)}</div>
+          </div>
+        </div>
+
+        <div className="dup-card">
+          <h3>Original Receipt</h3>
+          <div className="dup-image-box">
+            <img
+              src={`/api/receipts/${pair.original_id}/image`}
+              alt="Original receipt"
+              loading="lazy"
+            />
+          </div>
+          <div className="dup-info">
+            <div>{pair.original_merchant ?? "Unknown"}</div>
+            <div className="text-muted">{pair.original_date ?? "--"}</div>
+            <div className="dup-total">{fmt(pair.original_total)}</div>
+          </div>
+        </div>
+      </div>
+
+      <div className="dup-actions">
+        <button className="dup-btn confirm" onClick={handleConfirm}>
+          Yes, it&apos;s a duplicate
+        </button>
+        <button className="dup-btn reject" onClick={handleReject}>
+          No, keep it
+        </button>
+      </div>
+    </div>
+  );
+}

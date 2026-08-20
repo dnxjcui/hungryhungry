@@ -1,0 +1,272 @@
+"""Receipt management API — upload, review, duplicates, reprocess, images."""
+
+from __future__ import annotations
+
+import datetime as dt
+import io
+from pathlib import Path
+
+from fastapi import APIRouter, UploadFile, File
+from fastapi.responses import Response
+from pydantic import BaseModel
+from PIL import Image
+
+from hungryhungry import config, matching, receipt_watcher
+from hungryhungry.db import db_setup
+from hungryhungry.logging_setup import get_logger
+
+logger = get_logger(__name__)
+
+router = APIRouter(prefix="/receipts", tags=["receipts"])
+
+
+@router.get("")
+def list_receipts() -> list[dict]:
+    with db_setup.get_connection() as conn:
+        rows = conn.execute(
+            "SELECT id, date, uploaded_at, llm_merchant_name, llm_receipt_total, "
+            "llm_processed, has_discrepancy, match_status, is_removed, image_path "
+            "FROM receipts ORDER BY COALESCE(date, uploaded_at) DESC LIMIT 100"
+        ).fetchall()
+    return [dict(r) for r in rows]
+
+
+@router.post("/upload")
+async def upload_receipt(file: UploadFile = File(...)) -> dict:
+    data = await file.read()
+    filename = file.filename or "receipt"
+    receipt_id = receipt_watcher.register_receipt_bytes(filename, data)
+    return {"receipt_id": receipt_id}
+
+
+@router.get("/{receipt_id}/items")
+def receipt_items(receipt_id: int) -> list[dict]:
+    with db_setup.get_connection() as conn:
+        rows = conn.execute(
+            "SELECT id, item_name, category, price_final, quantity, "
+            "verification_status, sort_order "
+            "FROM receipt_items WHERE receipt_id = ? ORDER BY sort_order",
+            (receipt_id,),
+        ).fetchall()
+    return [dict(r) for r in rows]
+
+
+@router.get("/{receipt_id}/image")
+def receipt_image(receipt_id: int) -> Response:
+    with db_setup.get_connection() as conn:
+        row = conn.execute(
+            "SELECT image_path FROM receipts WHERE id = ?", (receipt_id,)
+        ).fetchone()
+    if not row or not row["image_path"]:
+        return Response(status_code=404)
+
+    path = Path(row["image_path"])
+    if not path.is_absolute():
+        path = config.REPO_ROOT / path
+
+    if not path.exists():
+        return Response(status_code=404)
+
+    suffix = path.suffix.lower()
+
+    if suffix in (".heic", ".heif"):
+        from pillow_heif import register_heif_opener
+        register_heif_opener()
+        img = Image.open(path)
+        buf = io.BytesIO()
+        img.save(buf, format="PNG")
+        return Response(content=buf.getvalue(), media_type="image/png")
+
+    if suffix == ".pdf":
+        import pymupdf as fitz
+        with fitz.open(str(path)) as doc:
+            page = doc[0]
+            pix = page.get_pixmap(matrix=fitz.Matrix(2, 2))
+            return Response(content=pix.tobytes("png"), media_type="image/png")
+
+    return Response(content=path.read_bytes(), media_type=f"image/{suffix.lstrip('.')}")
+
+
+@router.post("/{receipt_id}/remove")
+def remove(receipt_id: int) -> dict:
+    receipt_watcher.remove_receipt(receipt_id)
+    return {"removed": receipt_id}
+
+
+@router.post("/{receipt_id}/restore")
+def restore(receipt_id: int) -> dict:
+    with db_setup.get_connection() as conn:
+        conn.execute(
+            "UPDATE receipts SET is_removed = 0, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+            (receipt_id,),
+        )
+        conn.commit()
+    return {"restored": receipt_id}
+
+
+@router.post("/{receipt_id}/reprocess")
+def reprocess(receipt_id: int) -> dict:
+    from hungryhungry import ocr, process_llm
+
+    receipt_watcher.reprocess_receipt(receipt_id)
+
+    with db_setup.get_connection() as conn:
+        row = conn.execute("SELECT image_path FROM receipts WHERE id = ?", (receipt_id,)).fetchone()
+        if not row or not row["image_path"]:
+            return {"error": "no image path"}
+
+        path = Path(row["image_path"])
+        if not path.is_absolute():
+            path = config.REPO_ROOT / path
+
+        ocr_result = ocr.run_ocr(path)
+        conn.execute(
+            "UPDATE receipts SET ocr_text_pass1=?, ocr_text_pass2=?, "
+            "ocr_pass1_method=?, ocr_pass2_method=?, updated_at=CURRENT_TIMESTAMP WHERE id=?",
+            (ocr_result["ocr_text_pass1"], ocr_result["ocr_text_pass2"],
+             ocr_result["ocr_pass1_method"], ocr_result["ocr_pass2_method"], receipt_id),
+        )
+        conn.commit()
+
+        process_llm.parse_single_receipt(conn, receipt_id, keep_alive="1m")
+        conn.commit()
+
+        match_result = matching.match_receipt(conn, receipt_id)
+        conn.commit()
+
+    return {"reprocessed": receipt_id, "match_result": match_result}
+
+
+@router.get("/flagged-items")
+def flagged_items() -> list[dict]:
+    with db_setup.get_connection() as conn:
+        rows = conn.execute(
+            "SELECT ri.id, r.date, r.llm_merchant_name, ri.item_name, "
+            "ri.price_pass1, ri.price_pass2, ri.price_final "
+            "FROM receipt_items ri JOIN receipts r ON r.id = ri.receipt_id "
+            "WHERE ri.verification_status = 'needs_review' AND r.is_removed = 0 "
+            "ORDER BY r.date DESC"
+        ).fetchall()
+    return [dict(r) for r in rows]
+
+
+class CorrectionItem(BaseModel):
+    item_id: int
+    correct_price: float
+
+
+class SaveCorrectionsBody(BaseModel):
+    corrections: list[CorrectionItem]
+
+
+@router.post("/save-corrections")
+def save_corrections(body: SaveCorrectionsBody) -> dict:
+    now = dt.datetime.now().isoformat()
+    updated = 0
+    with db_setup.get_connection() as conn:
+        for c in body.corrections:
+            conn.execute(
+                "UPDATE receipt_items SET price_final=?, verification_status='user_corrected', "
+                "verified_by='user', verified_at=?, include_in_totals=1, "
+                "updated_at=CURRENT_TIMESTAMP WHERE id=?",
+                (c.correct_price, now, c.item_id),
+            )
+            updated += 1
+        conn.commit()
+    return {"updated": updated}
+
+
+@router.get("/ambiguous")
+def ambiguous_receipts() -> list[dict]:
+    with db_setup.get_connection() as conn:
+        receipts = conn.execute(
+            "SELECT * FROM receipts WHERE match_status = 'unmatched' AND needs_review = 1 "
+            "AND llm_processed = 1 AND is_removed = 0 ORDER BY date DESC"
+        ).fetchall()
+
+        result = []
+        for r in receipts:
+            receipt = dict(r)
+            candidates = matching.find_candidate_transactions(conn, receipt)[:5]
+            result.append({
+                "receipt": {
+                    "id": receipt["id"],
+                    "date": receipt["date"],
+                    "merchant": receipt["llm_merchant_name"],
+                    "total": receipt["llm_receipt_total"],
+                },
+                "candidates": [
+                    {"id": t["id"], "date": t["date"],
+                     "merchant": t.get("llm_normalized_merchant") or t["raw_name"],
+                     "amount": t["amount"]}
+                    for t in candidates
+                ],
+            })
+    return result
+
+
+@router.post("/{receipt_id}/link/{txn_id}")
+def link_receipt(receipt_id: int, txn_id: int) -> dict:
+    with db_setup.get_connection() as conn:
+        conn.execute(
+            "UPDATE transactions SET matched_receipt_id=?, updated_at=CURRENT_TIMESTAMP WHERE id=?",
+            (receipt_id, txn_id),
+        )
+        conn.execute(
+            "UPDATE receipts SET match_status='matched', needs_review=0, "
+            "updated_at=CURRENT_TIMESTAMP WHERE id=?",
+            (receipt_id,),
+        )
+        conn.commit()
+    return {"linked": True}
+
+
+@router.post("/{receipt_id}/unlink")
+def unlink_receipt(receipt_id: int) -> dict:
+    with db_setup.get_connection() as conn:
+        conn.execute(
+            "UPDATE receipts SET match_status='manually_unmatched', needs_review=0, "
+            "updated_at=CURRENT_TIMESTAMP WHERE id=?",
+            (receipt_id,),
+        )
+        conn.commit()
+    return {"unlinked": True}
+
+
+@router.get("/duplicates")
+def duplicate_receipts() -> list[dict]:
+    with db_setup.get_connection() as conn:
+        rows = conn.execute(
+            "SELECT r.id, r.date, r.llm_merchant_name, r.llm_receipt_total, "
+            "r.image_path, "
+            "orig.id AS original_id, orig.date AS original_date, "
+            "orig.llm_merchant_name AS original_merchant, "
+            "orig.llm_receipt_total AS original_total, orig.image_path AS original_image_path "
+            "FROM receipts r JOIN receipts orig ON orig.id = r.duplicate_of_receipt_id "
+            "WHERE r.duplicate_of_receipt_id IS NOT NULL AND r.needs_review = 1 "
+            "AND r.is_removed = 0 ORDER BY r.date DESC"
+        ).fetchall()
+    return [dict(r) for r in rows]
+
+
+@router.post("/{receipt_id}/confirm-duplicate")
+def confirm_duplicate(receipt_id: int) -> dict:
+    with db_setup.get_connection() as conn:
+        conn.execute(
+            "UPDATE receipts SET needs_review=0, updated_at=CURRENT_TIMESTAMP WHERE id=?",
+            (receipt_id,),
+        )
+        conn.commit()
+    return {"confirmed": True}
+
+
+@router.post("/{receipt_id}/reject-duplicate")
+def reject_duplicate(receipt_id: int) -> dict:
+    with db_setup.get_connection() as conn:
+        conn.execute(
+            "UPDATE receipts SET duplicate_of_receipt_id=NULL, needs_review=0, "
+            "match_status='unmatched', updated_at=CURRENT_TIMESTAMP WHERE id=?",
+            (receipt_id,),
+        )
+        conn.commit()
+    return {"rejected": True}

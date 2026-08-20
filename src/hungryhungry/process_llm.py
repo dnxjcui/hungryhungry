@@ -723,6 +723,114 @@ def parse_receipts(conn) -> tuple[int, list[str]]:
     return processed, errors
 
 
+def parse_single_receipt(conn, receipt_id: int, keep_alive: str | None = None) -> None:
+    """Synchronously parse a single receipt — used by the reprocess endpoint.
+    If keep_alive is set (e.g. "1m"), tells Ollama to keep the model loaded."""
+    row = conn.execute(
+        "SELECT id, date, image_path, ocr_text_pass1, ocr_text_pass2 FROM receipts WHERE id = ?",
+        (receipt_id,),
+    ).fetchone()
+    if row is None:
+        return
+
+    system_prompt = _build_receipt_parse_prompt()
+    user_prompt = json.dumps(
+        {"pass1_text": row["ocr_text_pass1"] or "", "pass2_text": row["ocr_text_pass2"] or ""}
+    )
+
+    try:
+        response = llm_client.chat_json(system_prompt, user_prompt)
+    except LLMJSONError as exc:
+        logger.error(f"Receipt parse failed for receipt id={receipt_id}: {exc}")
+        return
+
+    if _extraction_looks_incomplete(response):
+        retry_system_prompt = _build_receipt_parse_prompt(emphasize_completeness=True)
+        try:
+            retry_response = llm_client.chat_json(retry_system_prompt, user_prompt)
+        except LLMJSONError:
+            retry_response = None
+        if retry_response is not None:
+            original_covered = max(
+                _items_sum(response.get("items_pass1", [])), _items_sum(response.get("items_pass2", []))
+            )
+            retry_covered = max(
+                _items_sum(retry_response.get("items_pass1", [])),
+                _items_sum(retry_response.get("items_pass2", [])),
+            )
+            if retry_covered > original_covered:
+                response = retry_response
+
+    aligned = _align_items(response.get("items_pass1", []), response.get("items_pass2", []))
+    has_discrepancy = False
+
+    for sort_order, (item1, item2) in enumerate(aligned):
+        resolved = _resolve_item(item1, item2)
+        has_discrepancy = has_discrepancy or resolved["has_discrepancy"]
+        conn.execute(
+            "INSERT INTO receipt_items (receipt_id, item_name, category, price_pass1, "
+            "price_pass2, price_final, quantity, has_discrepancy, discrepancy_details, "
+            "verification_status, verified_at, verified_by, include_in_totals, sort_order) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                receipt_id,
+                resolved["item_name"],
+                resolved["category"],
+                resolved["price_pass1"],
+                resolved["price_pass2"],
+                resolved["price_final"],
+                resolved["quantity"],
+                resolved["has_discrepancy"],
+                resolved["discrepancy_details"],
+                resolved["verification_status"],
+                None if resolved["has_discrepancy"] else dt.datetime.now().isoformat(),
+                None if resolved["has_discrepancy"] else "auto",
+                resolved["include_in_totals"],
+                sort_order,
+            ),
+        )
+
+    tax = _coerce_float(response.get("tax"))
+    if tax is not None and tax > 0:
+        conn.execute(
+            "INSERT INTO receipt_items (receipt_id, item_name, category, price_pass1, "
+            "price_pass2, price_final, quantity, has_discrepancy, verification_status, "
+            "verified_at, verified_by, include_in_totals, sort_order) "
+            "VALUES (?, 'Tax', 'Other', ?, ?, ?, 1, 0, 'auto_verified', ?, 'auto', 1, ?)",
+            (receipt_id, tax, tax, tax, dt.datetime.now().isoformat(), len(aligned)),
+        )
+
+    receipt_total = _coerce_float(response.get("total"))
+    conn.execute(
+        "UPDATE receipts SET llm_processed=1, llm_processed_at=CURRENT_TIMESTAMP, "
+        "llm_merchant_name=?, llm_receipt_total=?, llm_raw_response=?, has_discrepancy=?, "
+        "needs_review=?, updated_at=CURRENT_TIMESTAMP WHERE id=?",
+        (
+            response.get("merchant_name"),
+            receipt_total,
+            json.dumps(response),
+            has_discrepancy,
+            has_discrepancy,
+            receipt_id,
+        ),
+    )
+
+    receipt_watcher.move_to_processed(conn, receipt_id, row["image_path"])
+
+    duplicate_of = _check_duplicate_receipt(
+        conn, receipt_id, response.get("merchant_name"), row["date"], receipt_total
+    )
+    if duplicate_of is not None:
+        conn.execute(
+            "UPDATE receipts SET duplicate_of_receipt_id=?, needs_review=1, "
+            "match_status='manually_unmatched', updated_at=CURRENT_TIMESTAMP WHERE id=?",
+            (duplicate_of, receipt_id),
+        )
+
+    if keep_alive:
+        llm_client.set_keep_alive(keep_alive)
+
+
 def run_batch(progress_callback=None) -> LLMBatchSummary:
     """progress_callback(processed: int, total: int) - forwarded to
     categorize_transactions(); see app.py's Categorize Now button."""
