@@ -1,0 +1,83 @@
+.suggestions-section {
+  margin-top: 2rem;
+}
+
+.suggestions-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 0.75rem;
+}
+
+.suggest-btn {
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  color: var(--text-primary);
+  padding: 0.4rem 1rem;
+  font-size: 0.85rem;
+  transition: background var(--transition), border-color var(--transition);
+}
+
+.suggest-btn:hover:not(:disabled) {
+  background: var(--bg-tertiary);
+  border-color: var(--border-light);
+}
+
+.suggest-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.suggestions-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+
+.suggestion-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 0.6rem 1rem;
+}
+
+.suggestion-info {
+  display: flex;
+  align-items: baseline;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+}
+
+.suggestion-name {
+  font-weight: 600;
+}
+
+.suggestion-parent,
+.suggestion-children {
+  font-size: 0.8rem;
+  color: var(--text-muted);
+}
+
+.accept-btn {
+  background: var(--accent-muted);
+  border: 1px solid var(--accent);
+  border-radius: var(--radius-sm);
+  color: var(--text-primary);
+  padding: 0.25rem 0.75rem;
+  font-size: 0.8rem;
+  white-space: nowrap;
+  transition: background var(--transition);
+}
+
+.accept-btn:hover {
+  background: var(--accent);
+}
+
+.text-muted {
+  color: var(--text-muted);
+}

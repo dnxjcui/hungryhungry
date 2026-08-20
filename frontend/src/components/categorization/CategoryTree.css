@@ -1,0 +1,53 @@
+.category-tree-wrapper {
+  overflow-x: auto;
+  padding: 0.5rem 0;
+}
+
+.category-tree-wrapper svg {
+  display: block;
+}
+
+.tree-line {
+  fill: none;
+  stroke: var(--border-light);
+  stroke-width: 1.5;
+}
+
+.tree-node rect {
+  fill: var(--accent-muted);
+  stroke: var(--accent);
+  stroke-width: 1.5;
+  transition: fill 0.15s ease;
+}
+
+.tree-node text {
+  fill: var(--text-primary);
+  font-size: 11px;
+  font-family: var(--font-sans);
+  pointer-events: none;
+}
+
+.tree-node.inactive rect {
+  fill: transparent;
+  stroke: var(--text-dimmed);
+  stroke-dasharray: 4 3;
+}
+
+.tree-node.inactive text {
+  fill: var(--text-dimmed);
+}
+
+.tree-node.root rect {
+  fill: var(--bg-tertiary);
+  stroke: var(--border-light);
+}
+
+.tree-node:not(.root):hover rect {
+  fill: var(--accent);
+}
+
+.tree-node.inactive:not(.root):hover rect {
+  fill: rgba(42, 120, 214, 0.15);
+  stroke: var(--accent);
+  stroke-dasharray: none;
+}

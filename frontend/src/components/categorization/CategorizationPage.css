@@ -1,0 +1,37 @@
+.categorization-page h1 {
+  margin-bottom: 1.25rem;
+}
+
+.cat-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 1.5rem;
+}
+
+@media (max-width: 900px) {
+  .cat-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.cat-section {
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 1rem 1.25rem;
+}
+
+.cat-section h2 {
+  margin-bottom: 0.75rem;
+}
+
+.tree-hint {
+  font-size: 0.8rem;
+  color: var(--text-muted);
+  margin-bottom: 0.5rem;
+}
+
+.loading-text {
+  color: var(--text-muted);
+  padding: 2rem 0;
+}

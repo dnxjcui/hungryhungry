@@ -56,27 +56,26 @@ def _coerce_float(value) -> float | None:
 
 
 def _render_category_tree_for_prompt() -> str:
-    """Shared by the transaction and receipt-item prompts, and by
-    suggest_categories()'s context - one rendering of the tree so both
-    "categorize this" and "suggest new categories" agree on what already
-    exists. Deactivated categories are never offered as a pick-list option -
-    but a deactivated parent's still-active children have no usable group
-    label to nest under, so those are listed as standalone entries rather
-    than dropped or grouped under a name that's no longer valid (hence
-    include_inactive=True here, with the filtering done manually below,
-    rather than get_category_tree()'s own default active-only filter)."""
+    """Recursive rendering of the category tree for LLM prompts. Uses
+    indentation to show nesting at any depth."""
     tree = categories.get_category_tree(include_inactive=True)
-    lines = []
-    for parent in tree:
-        children = [c["name"] for c in parent["children"] if c["is_active"]]
-        if not parent["is_active"]:
-            lines.extend(f'- "{c}"' for c in children)
-            continue
-        if children:
-            joined = ", ".join(f'"{c}"' for c in children)
-            lines.append(f'- "{parent["name"]}" - or more specifically: {joined}')
-        else:
-            lines.append(f'- "{parent["name"]}"')
+    lines: list[str] = []
+
+    def _render(nodes: list[dict], depth: int = 0) -> None:
+        indent = "  " * depth
+        for node in nodes:
+            active_children = [c for c in node.get("children", []) if c["is_active"]]
+            if not node["is_active"]:
+                _render(active_children, depth)
+                continue
+            if active_children:
+                child_names = ", ".join(f'"{c["name"]}"' for c in active_children)
+                lines.append(f'{indent}- "{node["name"]}" - or more specifically: {child_names}')
+                _render(active_children, depth + 1)
+            else:
+                lines.append(f'{indent}- "{node["name"]}"')
+
+    _render(tree)
     return "\n".join(lines)
 
 

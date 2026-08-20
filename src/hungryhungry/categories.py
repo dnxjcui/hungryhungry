@@ -1,9 +1,9 @@
 """Category tree management, and merchant -> category rules.
 
-Categories form a two-level tree (parent_id NULL = top-level, e.g. "Food";
-non-NULL = a child of that category, e.g. "Groceries" under "Food"). Seeded
-with a starter set in schema.sql; the user or the LLM's suggestions
-(process_llm.suggest_categories) can add more at either level.
+Categories form an arbitrary-depth tree (parent_id NULL = root-level;
+non-NULL = child of that category, with no depth limit). Seeded with a
+starter set in schema.sql; the user or the LLM's suggestions
+(process_llm.suggest_categories) can add more at any level.
 
 A merchant rule (merchant_category_rules) is a category the user has
 explicitly assigned to a merchant via the Categorization page's edit table -
@@ -61,34 +61,52 @@ FALLBACK_CATEGORY = "Other"
 
 
 def get_category_tree(include_inactive: bool = False) -> list[dict]:
-    """Top-level categories, each with `id`, `is_active`, and a `children`
-    list of `{"id", "name", "is_active"}` dicts. Used by the categorization
-    prompt (include_inactive=False - inactive categories are never offered
-    as a pick-list option), the suggestion UI's parent/child display, and the
-    Manage Categories UI (include_inactive=True, so inactive categories still
-    show up with a "reactivate" control instead of just disappearing)."""
+    """Recursive category tree — every node has `id`, `name`, `is_active`,
+    and a `children` list (which itself contains the same shape, to
+    arbitrary depth). Used by the categorization prompt
+    (include_inactive=False — inactive categories are never offered as a
+    pick-list option), the tree UI (include_inactive=True, so inactive
+    categories render with a "reactivate" control)."""
     with db_setup.get_connection() as conn:
         rows = conn.execute(
             "SELECT id, name, parent_id, is_active FROM categories ORDER BY name"
         ).fetchall()
 
-    rows = [dict(r) for r in rows]
-    tree: dict[int, dict] = {}
+    by_id: dict[int, dict] = {}
     for r in rows:
-        if r["parent_id"] is None:
-            if not include_inactive and not r["is_active"]:
-                continue
-            tree.setdefault(
-                r["id"], {"id": r["id"], "name": r["name"], "is_active": bool(r["is_active"]), "children": []}
-            )
-    for r in rows:
-        if r["parent_id"] is not None and r["parent_id"] in tree:
-            if not include_inactive and not r["is_active"]:
-                continue
-            tree[r["parent_id"]]["children"].append(
-                {"id": r["id"], "name": r["name"], "is_active": bool(r["is_active"])}
-            )
-    return sorted(tree.values(), key=lambda c: c["name"])
+        by_id[r["id"]] = {
+            "id": r["id"],
+            "name": r["name"],
+            "parent_id": r["parent_id"],
+            "is_active": bool(r["is_active"]),
+            "children": [],
+        }
+
+    roots: list[dict] = []
+    for node in by_id.values():
+        pid = node["parent_id"]
+        if pid is None:
+            roots.append(node)
+        elif pid in by_id:
+            by_id[pid]["children"].append(node)
+
+    if not include_inactive:
+        def _prune(nodes: list[dict]) -> list[dict]:
+            kept: list[dict] = []
+            for n in nodes:
+                n["children"] = _prune(n["children"])
+                if n["is_active"] or n["children"]:
+                    kept.append(n)
+            return kept
+        roots = _prune(roots)
+
+    def _clean(nodes: list[dict]) -> list[dict]:
+        for n in nodes:
+            n.pop("parent_id", None)
+            _clean(n["children"])
+        return sorted(nodes, key=lambda c: c["name"])
+
+    return _clean(roots)
 
 
 def get_all_category_names(active_only: bool = True) -> list[str]:
