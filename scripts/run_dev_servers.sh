@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Runs both local dev servers needed for the dashboard + Plaid Link flow:
-#   - the Plaid Link helper (FastAPI, port 8765)
-#   - the Streamlit dashboard (port 8501)
+# Runs both dev servers for the React + FastAPI setup:
+#   - the FastAPI backend (port 8765, HTTPS)
+#   - the Vite React dev server (port 5173, proxies /api/ to FastAPI)
 # Ctrl+C stops both.
 #
 # Invokes the hungryhungry conda env's binaries directly by path rather than
@@ -30,17 +30,18 @@ fi
 cleanup() {
     echo ""
     echo "Stopping servers..."
-    kill "${UVICORN_PID:-}" "${STREAMLIT_PID:-}" 2>/dev/null || true
+    kill "${UVICORN_PID:-}" "${VITE_PID:-}" 2>/dev/null || true
 }
 trap cleanup EXIT INT TERM
 
-echo "Starting Plaid Link helper on https://localhost:8765 ..."
-"$PYTHON" -m uvicorn hungryhungry.plaid_link_server:app --port 8765 \
-    --ssl-certfile "$CERT" --ssl-keyfile "$KEY" &
+echo "Starting FastAPI backend on https://localhost:8765 ..."
+"$PYTHON" -m uvicorn hungryhungry.api.app:app --port 8765 \
+    --ssl-certfile "$CERT" --ssl-keyfile "$KEY" --reload &
 UVICORN_PID=$!
 
-echo "Starting Streamlit dashboard on http://localhost:8501 ..."
-"$PYTHON" -m streamlit run src/hungryhungry/app.py --server.headless true &
-STREAMLIT_PID=$!
+echo "Starting Vite dev server on http://localhost:5173 ..."
+cd frontend && npx vite &
+VITE_PID=$!
+cd ..
 
-wait -n "$UVICORN_PID" "$STREAMLIT_PID"
+wait -n "$UVICORN_PID" "$VITE_PID"
