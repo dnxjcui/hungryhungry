@@ -9,6 +9,7 @@ OCR/discrepancy pipeline.
 """
 
 import datetime as dt
+import html
 
 import pandas as pd
 import streamlit as st
@@ -220,7 +221,7 @@ else:
 st.divider()
 st.subheader("All Receipts")
 st.caption(
-    "Click the arrow on a row to expand it in place and see its full "
+    "Click the arrow to expand a receipt in place and see its full "
     "itemized breakdown - every line item, category, and price - plus "
     "Remove (soft-deletes it, excluding it from your spend without losing "
     "it) and Reprocess (re-runs OCR/parsing on just this one receipt)."
@@ -236,88 +237,137 @@ with db_setup.get_connection() as conn:
 if not all_receipts:
     st.caption("No receipts uploaded yet.")
 else:
-    # A real table (st.dataframe) can't expand a single row's height to show
-    # nested content - it's a fixed-height grid widget. Hand-rolled instead
-    # with st.columns, using the SAME column ratios for the header and every
-    # row so the columns still align like a table, with a real ▶/▼ button
-    # per row that expands the itemization directly beneath that row.
-    _COL_RATIOS = [1.3, 2.6, 1, 1, 1.2, 1.4, 0.6]
-    header_cols = st.columns(_COL_RATIOS)
-    for col, heading in zip(
-        header_cols, ["Date", "Merchant", "Total", "Processed", "Discrepancy", "Match status", ""]
-    ):
-        col.markdown(f"**{heading}**")
+    # Real table alignment via CSS grid (not a literal <table>, which
+    # doesn't play nicely with <details>/<summary> for a per-row expand),
+    # rendered as static HTML matching the app's own dark theme rather than
+    # a third-party widget with its own default look. The expand affordance
+    # is a native <details>/<summary> element - a built-in browser feature,
+    # not a JS component - so it's genuinely part of the static page.
+    # Styles are injected once here; later st.markdown() calls for each
+    # receipt are independent top-level HTML fragments (Streamlit renders
+    # each markdown call as its own DOM node, so a wrapping <div> can't
+    # span multiple calls), but the class selectors below apply page-wide
+    # regardless, so no wrapper is needed.
+    _GRID = "1.3fr 2.6fr 1fr 1fr 1.2fr 1.4fr 0.6fr"
+    st.markdown(
+        f"""<style>
+.hh-row {{
+    display: grid;
+    grid-template-columns: {_GRID};
+    gap: 0.6rem;
+    align-items: center;
+    padding: 0.55rem 0.75rem;
+}}
+.hh-header {{
+    font-weight: 600;
+    color: #9098a8;
+    text-transform: uppercase;
+    font-size: 0.72rem;
+    letter-spacing: 0.03em;
+    border-bottom: 1px solid #363945;
+}}
+details.hh-receipt {{ border-bottom: 1px solid #262730; }}
+details.hh-receipt summary {{ list-style: none; cursor: pointer; }}
+details.hh-receipt summary::-webkit-details-marker {{ display: none; }}
+details.hh-receipt summary .hh-row:hover {{ background: #161b22; }}
+.hh-arrow {{ display: inline-block; color: #9098a8; transition: transform 0.15s ease; }}
+details.hh-receipt[open] .hh-arrow {{ transform: rotate(90deg); }}
+.hh-removed {{ color: #e34948; font-size: 0.75rem; }}
+.hh-items {{ padding: 0 0.75rem 0.6rem 2rem; }}
+.hh-item-row {{
+    display: grid;
+    grid-template-columns: 3fr 1.3fr 0.6fr 0.9fr 1.2fr;
+    gap: 0.6rem;
+    padding: 0.3rem 0;
+    font-size: 0.85rem;
+    color: #d0d4dc;
+    border-bottom: 1px solid #1c2027;
+}}
+.hh-item-header {{ color: #9098a8; font-size: 0.7rem; text-transform: uppercase; }}
+.hh-empty {{ color: #6a7180; font-size: 0.85rem; padding: 0.4rem 0; }}
+</style>
+<div class="hh-row hh-header">
+  <span>Date</span><span>Merchant</span><span>Total</span><span>Processed</span>
+  <span>Discrepancy</span><span>Match status</span><span></span>
+</div>""",
+        unsafe_allow_html=True,
+    )
+
+    _ITEM_HEADER_HTML = (
+        '<div class="hh-item-row hh-item-header">'
+        + "".join(f"<span>{c}</span>" for c in ["Item", "Category", "Qty", "Price", "Status"])
+        + "</div>"
+    )
+
+    def _item_row_html(item) -> str:
+        price = f"${item['price_final']:,.2f}" if item["price_final"] is not None else "—"
+        cells = [
+            item["item_name"],
+            item["category"] or "(uncategorized)",
+            str(item["quantity"]),
+            price,
+            item["verification_status"] or "",
+        ]
+        spans = "".join(f"<span>{html.escape(str(c))}</span>" for c in cells)
+        return f'<div class="hh-item-row">{spans}</div>'
 
     for r in all_receipts:
-        row_cols = st.columns(_COL_RATIOS)
-        row_cols[0].write(r["date"] or "—")
-        row_cols[1].write((r["llm_merchant_name"] or "(not processed yet)") + (" (removed)" if r["is_removed"] else ""))
-        row_cols[2].write(f"${r['llm_receipt_total']:,.2f}" if r["llm_receipt_total"] is not None else "—")
-        row_cols[3].write("✅" if r["llm_processed"] else "—")
-        row_cols[4].write("⚠️" if r["has_discrepancy"] else "—")
-        row_cols[5].write(r["match_status"] or "—")
+        with db_setup.get_connection() as item_conn:
+            items = item_conn.execute(
+                "SELECT item_name, category, price_final, quantity, verification_status "
+                "FROM receipt_items WHERE receipt_id = ? ORDER BY sort_order",
+                (r["id"],),
+            ).fetchall()
 
-        expand_key = f"receipt_expanded_{r['id']}"
-        is_expanded = st.session_state.get(expand_key, False)
-        if row_cols[6].button("▼" if is_expanded else "▶", key=f"toggle_expand_{r['id']}"):
-            st.session_state[expand_key] = not is_expanded
-            st.rerun()
+        if items:
+            items_html = _ITEM_HEADER_HTML + "".join(_item_row_html(i) for i in items)
+        else:
+            empty_text = "No items parsed yet." if not r["llm_processed"] else "No items on this receipt."
+            items_html = f'<div class="hh-empty">{html.escape(empty_text)}</div>'
 
-        if not is_expanded:
-            continue
+        merchant = html.escape(r["llm_merchant_name"] or "(not processed yet)")
+        removed_html = ' <span class="hh-removed">(removed)</span>' if r["is_removed"] else ""
+        total_text = f"${r['llm_receipt_total']:,.2f}" if r["llm_receipt_total"] is not None else "—"
 
-        with st.container(border=True):
-            with db_setup.get_connection() as item_conn:
-                items = item_conn.execute(
-                    "SELECT item_name, category, price_final, quantity, verification_status "
-                    "FROM receipt_items WHERE receipt_id = ? ORDER BY sort_order",
-                    (r["id"],),
-                ).fetchall()
+        st.markdown(
+            f"""<details class="hh-receipt">
+  <summary>
+    <div class="hh-row">
+      <span>{html.escape(r['date'] or '—')}</span>
+      <span>{merchant}{removed_html}</span>
+      <span>{html.escape(total_text)}</span>
+      <span>{"✅" if r['llm_processed'] else "—"}</span>
+      <span>{"⚠️" if r['has_discrepancy'] else "—"}</span>
+      <span>{html.escape(r['match_status'] or '—')}</span>
+      <span class="hh-arrow">▶</span>
+    </div>
+  </summary>
+  <div class="hh-items">{items_html}</div>
+</details>""",
+            unsafe_allow_html=True,
+        )
 
-            if not items:
-                st.caption(
-                    "No items parsed yet." if not r["llm_processed"] else "No items on this receipt."
+        ac1, ac2, _ac3 = st.columns([1, 1, 5])
+        if not r["is_removed"]:
+            if ac1.button("Remove", key=f"remove_receipt_{r['id']}"):
+                receipt_watcher.remove_receipt(r["id"])
+                st.session_state["receipt_action_result"] = (
+                    f"Removed the {r['date']} receipt from {r['llm_merchant_name'] or 'this merchant'}."
                 )
-            else:
-                st.dataframe(
-                    pd.DataFrame(
-                        [
-                            {
-                                "Item": i["item_name"],
-                                "Category": i["category"] or "(uncategorized)",
-                                "Qty": i["quantity"],
-                                "Price": i["price_final"],
-                                "Status": i["verification_status"],
-                            }
-                            for i in items
-                        ]
-                    ),
-                    hide_index=True,
-                    width="stretch",
-                    column_config={"Price": st.column_config.NumberColumn(format="$%.2f")},
+                st.rerun()
+            if r["llm_processed"] and ac2.button("Reprocess", key=f"reprocess_receipt_{r['id']}"):
+                receipt_watcher.reprocess_receipt(r["id"])
+                st.session_state["receipt_action_result"] = (
+                    "Moved back to pending - click Categorize Now on Overview to reprocess it."
                 )
-
-            ac1, ac2 = st.columns(2)
-            if not r["is_removed"]:
-                if ac1.button("Remove", key=f"remove_receipt_{r['id']}"):
-                    receipt_watcher.remove_receipt(r["id"])
-                    st.session_state["receipt_action_result"] = (
-                        f"Removed the {r['date']} receipt from {r['llm_merchant_name'] or 'this merchant'}."
+                st.rerun()
+        else:
+            if ac1.button("Restore", key=f"restore_receipt_{r['id']}"):
+                with db_setup.get_connection() as restore_conn:
+                    restore_conn.execute(
+                        "UPDATE receipts SET is_removed = 0, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+                        (r["id"],),
                     )
-                    st.rerun()
-                if r["llm_processed"] and ac2.button("Reprocess", key=f"reprocess_receipt_{r['id']}"):
-                    receipt_watcher.reprocess_receipt(r["id"])
-                    st.session_state["receipt_action_result"] = (
-                        "Moved back to pending - click Categorize Now on Overview to reprocess it."
-                    )
-                    st.rerun()
-            else:
-                if ac1.button("Restore", key=f"restore_receipt_{r['id']}"):
-                    with db_setup.get_connection() as restore_conn:
-                        restore_conn.execute(
-                            "UPDATE receipts SET is_removed = 0, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
-                            (r["id"],),
-                        )
-                        restore_conn.commit()
-                    st.session_state["receipt_action_result"] = "Restored."
-                    st.rerun()
+                    restore_conn.commit()
+                st.session_state["receipt_action_result"] = "Restored."
+                st.rerun()
