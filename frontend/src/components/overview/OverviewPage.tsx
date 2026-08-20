@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
-import { apiGet } from "../../api/client";
-import type { Account, LastSync } from "../../types";
+import { apiGet, apiPost } from "../../api/client";
+import type { Account, LastSync, SyncSummary } from "../../types";
+import BatchProgress from "./BatchProgress";
 import "./OverviewPage.css";
 
 function fmt(n: number | null): string {
@@ -23,7 +24,12 @@ export default function OverviewPage() {
   const [lastSync, setLastSync] = useState<LastSync | null>(null);
   const [loading, setLoading] = useState(true);
 
-  useEffect(() => {
+  const [syncing, setSyncing] = useState(false);
+  const [syncResult, setSyncResult] = useState<SyncSummary | null>(null);
+  const [batchRunning, setBatchRunning] = useState(false);
+  const [batchKey, setBatchKey] = useState(0);
+
+  const loadData = () => {
     Promise.all([
       apiGet<{ net_worth: number }>("/analytics/net-worth"),
       apiGet<{ mtd_spend: number }>("/analytics/mtd-spend"),
@@ -36,7 +42,34 @@ export default function OverviewPage() {
       setLastSync(sync);
       setLoading(false);
     });
+  };
+
+  useEffect(() => {
+    loadData();
+    apiGet<{ running: boolean }>("/batch/status").then((s) =>
+      setBatchRunning(s.running)
+    );
   }, []);
+
+  const handleSync = async () => {
+    setSyncing(true);
+    setSyncResult(null);
+    try {
+      const result = await apiPost<SyncSummary>("/sync/run");
+      setSyncResult(result);
+      loadData();
+    } finally {
+      setSyncing(false);
+    }
+  };
+
+  const handleCategorize = async () => {
+    const res = await apiPost<{ started: boolean }>("/batch/run");
+    if (res.started) {
+      setBatchRunning(true);
+      setBatchKey((k) => k + 1);
+    }
+  };
 
   if (loading) return <p className="loading-text">Loading...</p>;
 
@@ -50,6 +83,35 @@ export default function OverviewPage() {
   return (
     <div className="overview-page">
       <h1>Overview</h1>
+
+      <div className="action-row">
+        <button
+          className="action-btn primary"
+          onClick={handleSync}
+          disabled={syncing}
+        >
+          {syncing ? "Syncing..." : "Sync Now"}
+        </button>
+        <button
+          className="action-btn"
+          onClick={handleCategorize}
+          disabled={batchRunning}
+        >
+          Categorize Now
+        </button>
+      </div>
+
+      {syncResult && (
+        <div
+          className={`sync-result ${syncResult.errors.length > 0 ? "sync-warning" : "sync-ok"}`}
+        >
+          {syncResult.errors.length > 0
+            ? `Synced with ${syncResult.errors.length} issue(s): ${syncResult.errors.join("; ")}`
+            : `Synced ${syncResult.items_synced} institution(s), ${syncResult.transactions_added} new transaction(s).`}
+        </div>
+      )}
+
+      {batchRunning && <BatchProgress key={batchKey} />}
 
       <div className="metrics-row">
         <div className="metric-card">
