@@ -66,7 +66,7 @@ PLAID_ENV = _get("PLAID_ENV", "development")
 # Allowed redirect URIs before OAuth institutions (Chase, BofA, etc.) work.
 # Plaid requires HTTPS even for localhost - see docs/setup_plaid.md for the
 # self-signed cert this points at.
-PLAID_REDIRECT_URI = "https://localhost:8765/link"
+PLAID_REDIRECT_URI = "https://localhost:8765/api/plaid/link"
 TLS_CERT_PATH = REPO_ROOT / "data" / "certs" / "localhost-cert.pem"
 TLS_KEY_PATH = REPO_ROOT / "data" / "certs" / "localhost-key.pem"
 
