@@ -7,11 +7,13 @@ Guidance for Claude Code when working in this repository.
 HungryHungry is a fully local, privacy-first personal finance dashboard. It pulls
 read-only bank/investment data via Plaid, OCRs physical receipts, categorizes
 everything with a locally-hosted LLM (via Ollama), and displays it all through a
-Streamlit dashboard. Everything runs on the user's own Windows laptop; nothing is
-sent to a cloud service except the Plaid API calls themselves.
+React frontend served by FastAPI inside a pywebview native window. Everything
+runs on the user's own Windows laptop; nothing is sent to a cloud service except
+the Plaid API calls themselves.
 
 Full design: [docs/architecture.md](docs/architecture.md). Original plan:
 `C:\Users\dnxjc\.claude\plans\here-are-some-notes-joyful-panda.md`.
+Migration plan: `C:\Users\dnxjc\.claude\plans\i-want-you-to-precious-wigderson.md`.
 
 ## Standing rules (non-negotiable)
 
@@ -70,10 +72,10 @@ adding it.
 
 ## Conventions
 
-- **Environment:** conda, not venv. `environment.yml` at repo root. Scripts and
-  scheduled tasks must reference the conda env's `python.exe` by full path
-  (e.g. `%USERPROFILE%\miniconda3\envs\hungryhungry\python.exe`) — they do not run
-  inside an activated shell.
+- **Environment:** conda (miniforge3), not venv. `environment.yml` at repo root.
+  Scripts and scheduled tasks must reference the conda env's `python.exe` by full
+  path (e.g. `%USERPROFILE%\miniforge3\envs\hungryhungry\python.exe`) — they do
+  not run inside an activated shell.
 - **DB access:** always go through `db_setup.get_connection()`
   (`src/hungryhungry/db/db_setup.py`) — don't call `sqlite3.connect()` directly
   elsewhere. It sets WAL mode, foreign keys, and busy_timeout consistently.
@@ -82,8 +84,8 @@ adding it.
 - **Secrets:** only ever loaded via `.env` through `config.py`. Never hardcode a
   token, key, or account identifier in source.
 - **Shared logic, not duplicated:** e.g. `sync_plaid.run_sync()` is imported
-  directly by both the CLI script and the Streamlit "Sync Now" button — don't
-  fork logic between an entry point and its "real" implementation.
+  directly by both the CLI script and the FastAPI sync endpoint — don't fork
+  logic between an entry point and its "real" implementation.
 - **Tests mock external calls:** Plaid, Ollama, and pytesseract calls are mocked
   in `tests/` — no live network or model calls required to run the test suite.
 - **Read-only banking only:** only Plaid's Transactions/Auth/Balance products are
@@ -93,6 +95,10 @@ adding it.
 ## Layout
 
 See [docs/architecture.md](docs/architecture.md) for the full component map.
-Quick orientation: application code lives in `src/hungryhungry/`, thin CLI/task
-entry points in `scripts/`, all generated/local data in `data/` and `logs/`
-(both gitignored), design docs in `docs/`.
+Quick orientation: backend application code lives in `src/hungryhungry/`, FastAPI
+routers in `src/hungryhungry/api/`, the React frontend in `frontend/` (Vite +
+TypeScript, built to `frontend/dist/`), thin CLI/task entry points in `scripts/`,
+all generated/local data in `data/` and `logs/` (both gitignored), design docs in
+`docs/`. The native window entry point is `native_app.py` which starts a single
+FastAPI server (port 8765, HTTPS via mkcert) serving both the API and the React
+SPA build.

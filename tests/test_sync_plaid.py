@@ -150,7 +150,7 @@ def test_run_sync_picks_up_a_token_written_to_env_file_after_process_start(tmp_p
         )
         conn.commit()
 
-    # Written directly to the .env file, exactly as plaid_link_server.py's
+    # Written directly to the .env file, exactly as plaid_link_router.py's
     # set_key() call does - not via monkeypatch.setenv / os.environ.
     env_path.write_text('PLAID_ACCESS_TOKEN_CHASE="token-from-env-file"\n')
 

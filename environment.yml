@@ -3,11 +3,9 @@ channels:
   - conda-forge
 dependencies:
   - python=3.11
-  - streamlit
   - pandas
   - numpy
   - scikit-learn
-  - plotly
   - matplotlib
   - pytesseract
   - tesseract
@@ -18,6 +16,7 @@ dependencies:
   - fastapi
   - uvicorn
   - python-dotenv
+  - python-multipart
   - openai
   - requests
   - pytest
@@ -27,4 +26,3 @@ dependencies:
       - pillow-heif
       - pywebview
       - PyMuPDF
-      - streamlit-flow-component
