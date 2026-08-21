@@ -56,6 +56,7 @@ def _coerce_float(value) -> float | None:
 
 
 _ROOT_CATEGORY_NAME = "All Spending (Other By Default)"
+_ROOT_NAMES = {_ROOT_CATEGORY_NAME, "All Income"}
 
 
 def _register_merchant(conn, raw_name: str, normalized: str) -> None:
@@ -94,7 +95,7 @@ def _render_category_tree_for_prompt() -> str:
             if not node["is_active"]:
                 _render(active_children, depth)
                 continue
-            if node["name"] == _ROOT_CATEGORY_NAME:
+            if node["name"] in _ROOT_NAMES:
                 _render(active_children, depth)
                 continue
             if active_children:
@@ -261,8 +262,11 @@ explanation:
   "items_pass2": [{{"name": "<string>", "price": <number>, "quantity": <integer>, "category": "<string>"}}, ...]
 }}
 "purchase_date" is the date the purchase was made (NOT a return window, NOT
-a delivery date, NOT a print date - the actual order/purchase date), in
-YYYY-MM-DD format, or null if no purchase date is visible. "total" is the
+a delivery date, NOT an invoice generation/print date - the actual
+order/purchase date), in YYYY-MM-DD format, or null if no purchase date is
+visible. IMPORTANT: if the receipt shows two dates, the EARLIER one is
+almost always the purchase date and the later one is the invoice/print
+date - always prefer the earlier date. "total" is the
 final amount actually paid (tax included, if the receipt shows one).
 "subtotal" is the pre-tax sum of all items as printed on the receipt (e.g.
 an "Item(s) Subtotal" or "Subtotal" line), or null if the receipt doesn't
@@ -427,11 +431,10 @@ def suggest_categories(sample_size: int = 60) -> list[dict]:
     tree = categories.get_category_tree()
     top_level_names = []
     for node in tree:
-        if node["name"] == _ROOT_CATEGORY_NAME:
-            top_level_names = [c["name"] for c in node.get("children", [])]
-            break
+        if node["name"] in _ROOT_NAMES:
+            top_level_names.extend(c["name"] for c in node.get("children", []))
     if not top_level_names:
-        top_level_names = [n["name"] for n in tree]
+        top_level_names = [n["name"] for n in tree if n["name"] not in _ROOT_NAMES]
     system_prompt = SUGGEST_CATEGORIES_SYSTEM_PROMPT_TEMPLATE.format(
         category_tree=_render_category_tree_for_prompt(),
         top_level_names=", ".join(f'"{n}"' for n in top_level_names),
@@ -751,7 +754,7 @@ def parse_receipts(conn) -> tuple[int, list[str]]:
                 "INSERT INTO receipt_items (receipt_id, item_name, category, price_pass1, "
                 "price_pass2, price_final, quantity, has_discrepancy, verification_status, "
                 "verified_at, verified_by, include_in_totals, sort_order) "
-                "VALUES (?, 'Tax', 'Other', ?, ?, ?, 1, 0, 'auto_verified', ?, 'auto', 1, ?)",
+                "VALUES (?, 'Tax', 'Tax', ?, ?, ?, 1, 0, 'auto_verified', ?, 'auto', 1, ?)",
                 (
                     row["id"],
                     tax,
@@ -887,7 +890,7 @@ def parse_single_receipt(conn, receipt_id: int, keep_alive: str | None = None) -
             "INSERT INTO receipt_items (receipt_id, item_name, category, price_pass1, "
             "price_pass2, price_final, quantity, has_discrepancy, verification_status, "
             "verified_at, verified_by, include_in_totals, sort_order) "
-            "VALUES (?, 'Tax', 'Other', ?, ?, ?, 1, 0, 'auto_verified', ?, 'auto', 1, ?)",
+            "VALUES (?, 'Tax', 'Tax', ?, ?, ?, 1, 0, 'auto_verified', ?, 'auto', 1, ?)",
             (receipt_id, tax, tax, tax, dt.datetime.now().isoformat(), len(aligned)),
         )
 
@@ -931,14 +934,18 @@ def parse_single_receipt(conn, receipt_id: int, keep_alive: str | None = None) -
         llm_client.set_keep_alive(keep_alive)
 
 
-def run_batch(progress_callback=None) -> LLMBatchSummary:
+def run_batch(progress_callback=None, step_callback=None) -> LLMBatchSummary:
     """progress_callback(processed: int, total: int) - forwarded to
-    categorize_transactions(); see app.py's Categorize Now button."""
+    categorize_transactions(); see app.py's Categorize Now button.
+    step_callback(step: str, done: int, total: int) - called at the start
+    of each major phase so the UI can show which step is running."""
     summary = LLMBatchSummary()
     started_at = dt.datetime.now().isoformat()
 
     with db_setup.get_connection() as conn:
         try:
+            if step_callback:
+                step_callback("Categorizing transactions", 0, 0)
             updated, errors = categorize_transactions(conn, progress_callback=progress_callback)
             summary.transactions_categorized = updated
             summary.errors.extend(errors)
@@ -947,6 +954,8 @@ def run_batch(progress_callback=None) -> LLMBatchSummary:
             summary.errors.append(str(exc))
 
         try:
+            if step_callback:
+                step_callback("Running OCR on receipts", 0, 0)
             ocrd, errors = ocr_receipts(conn)
             summary.receipts_ocrd = ocrd
             summary.errors.extend(errors)
@@ -955,6 +964,8 @@ def run_batch(progress_callback=None) -> LLMBatchSummary:
             summary.errors.append(str(exc))
 
         try:
+            if step_callback:
+                step_callback("Parsing receipts", 0, 0)
             parsed, errors = parse_receipts(conn)
             summary.receipts_parsed = parsed
             summary.errors.extend(errors)
@@ -963,6 +974,8 @@ def run_batch(progress_callback=None) -> LLMBatchSummary:
             summary.errors.append(str(exc))
 
         try:
+            if step_callback:
+                step_callback("Resolving merchants", 0, 0)
             resolve_counts = merchant_resolution.resolve_all_pending(conn)
             logger.info(f"Merchant resolution: {resolve_counts}")
         except Exception as exc:  # noqa: BLE001
@@ -970,6 +983,8 @@ def run_batch(progress_callback=None) -> LLMBatchSummary:
             summary.errors.append(str(exc))
 
         try:
+            if step_callback:
+                step_callback("Matching receipts", 0, 0)
             match_counts = matching.match_all_pending(conn)
             summary.receipts_matched = match_counts["matched"]
             summary.receipts_ambiguous = match_counts["ambiguous"]

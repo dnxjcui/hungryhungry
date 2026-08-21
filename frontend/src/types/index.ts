@@ -31,6 +31,7 @@ export interface BatchSnapshot {
   running: boolean;
   done: number;
   total: number;
+  step: string;
   feed: string[];
   summary: BatchSummary | null;
   error: string | null;

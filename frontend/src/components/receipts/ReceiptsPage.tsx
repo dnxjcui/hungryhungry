@@ -66,6 +66,11 @@ export default function ReceiptsPage() {
     loadData();
   }, [loadData]);
 
+  const [dupPrompt, setDupPrompt] = useState<{
+    fileName: string;
+    message: string;
+  } | null>(null);
+
   const handleUpload = async () => {
     const files = fileInput.current?.files;
     if (!files || files.length === 0) return;
@@ -73,15 +78,26 @@ export default function ReceiptsPage() {
     for (const file of Array.from(files)) {
       const form = new FormData();
       form.append("file", file);
-      await apiFetch("/receipts/upload", {
+      const res = await apiFetch("/receipts/upload", {
         method: "POST",
         headers: {},
         body: form,
-      });
+      }) as { receipt_id?: number; duplicate?: boolean; error?: string };
+      if (res.duplicate) {
+        setDupPrompt({ fileName: file.name, message: res.error || "Duplicate receipt detected." });
+      }
     }
     if (fileInput.current) fileInput.current.value = "";
     setUploading(false);
     loadData();
+  };
+
+  const triggerUpload = () => {
+    fileInput.current?.click();
+  };
+
+  const onFileSelected = () => {
+    handleUpload();
   };
 
   const handleCorrection = async (itemId: number, price: number) => {
@@ -109,22 +125,29 @@ export default function ReceiptsPage() {
 
       <section className="upload-section">
         <h2>Upload a Receipt</h2>
-        <div className="upload-row">
-          <input
-            ref={fileInput}
-            type="file"
-            accept=".jpg,.jpeg,.png,.heic,.heif,.pdf"
-            multiple
-            className="file-input"
-          />
-          <button
-            className="upload-btn"
-            onClick={handleUpload}
-            disabled={uploading}
-          >
-            {uploading ? "Uploading..." : "Save"}
-          </button>
-        </div>
+        <input
+          ref={fileInput}
+          type="file"
+          accept=".jpg,.jpeg,.png,.heic,.heif,.pdf"
+          multiple
+          className="file-input-hidden"
+          onChange={onFileSelected}
+        />
+        <button
+          className="upload-btn"
+          onClick={triggerUpload}
+          disabled={uploading}
+        >
+          {uploading ? "Uploading..." : "Upload Receipt"}
+        </button>
+        {dupPrompt && (
+          <div className="dup-prompt">
+            <span>{dupPrompt.message} ({dupPrompt.fileName})</span>
+            <button className="dup-dismiss" onClick={() => setDupPrompt(null)}>
+              OK
+            </button>
+          </div>
+        )}
       </section>
 
       {flagged.length > 0 && (
@@ -208,7 +231,6 @@ export default function ReceiptsPage() {
       )}
 
       <section className="all-receipts-section">
-        <h2>All Receipts</h2>
         <ReceiptsTable receipts={receipts} onRefresh={loadData} />
       </section>
     </div>

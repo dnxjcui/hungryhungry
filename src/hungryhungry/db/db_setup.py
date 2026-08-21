@@ -247,6 +247,89 @@ def _detect_internal_transfers(conn: sqlite3.Connection) -> None:
         )
 
 
+_INCOME_ROOT = "All Income"
+_INCOME_CHILDREN = ["Job", "Gift", "Investments"]
+
+
+def _migrate_income_tree(conn: sqlite3.Connection) -> None:
+    """Creates the income tree (separate root from spending) if not present.
+    Also ensures 'Tax' category exists under the spending root, and moves
+    'Income' from spending tree to income tree if it exists. Idempotent."""
+    existing = conn.execute(
+        "SELECT id, parent_id FROM categories WHERE name = ?", (_INCOME_ROOT,)
+    ).fetchone()
+    if existing is not None:
+        if existing[1] is not None:
+            conn.execute(
+                "UPDATE categories SET parent_id = NULL WHERE id = ?", (existing[0],)
+            )
+        income_root_id = existing[0]
+    else:
+        conn.execute("INSERT INTO categories (name) VALUES (?)", (_INCOME_ROOT,))
+        income_root_id = conn.execute("SELECT last_insert_rowid()").fetchone()[0]
+
+    for child in _INCOME_CHILDREN:
+        if not conn.execute("SELECT 1 FROM categories WHERE name = ?", (child,)).fetchone():
+            conn.execute(
+                "INSERT INTO categories (name, parent_id) VALUES (?, ?)",
+                (child, income_root_id),
+            )
+
+    old_income = conn.execute(
+        "SELECT id, parent_id FROM categories WHERE name = 'Income' AND id != ?",
+        (income_root_id,),
+    ).fetchone()
+    if old_income:
+        conn.execute(
+            "UPDATE categories SET parent_id = ? WHERE id = ?",
+            (income_root_id, old_income[0]),
+        )
+
+    spending_root = conn.execute(
+        "SELECT id FROM categories WHERE name = ?", (_ROOT_CATEGORY_NAME,)
+    ).fetchone()
+    if spending_root:
+        if not conn.execute("SELECT 1 FROM categories WHERE name = 'Tax'").fetchone():
+            conn.execute(
+                "INSERT INTO categories (name, parent_id) VALUES ('Tax', ?)",
+                (spending_root[0],),
+            )
+
+
+def _merge_duplicate_categories(conn: sqlite3.Connection) -> None:
+    """Merges known duplicate categories. Currently: 'Health & Wellness' → 'Health'.
+    Idempotent."""
+    merges = [("Health & Wellness", "Health")]
+    for old_name, keep_name in merges:
+        old = conn.execute(
+            "SELECT id FROM categories WHERE name = ?", (old_name,)
+        ).fetchone()
+        if old is None:
+            continue
+        keep = conn.execute(
+            "SELECT id FROM categories WHERE name = ?", (keep_name,)
+        ).fetchone()
+        if keep is None:
+            conn.execute(
+                "UPDATE categories SET name = ? WHERE id = ?", (keep_name, old[0])
+            )
+            continue
+        for tbl, col in [
+            ("transactions", "llm_category"),
+            ("receipt_items", "category"),
+            ("merchant_category_rules", "category"),
+        ]:
+            conn.execute(
+                f"UPDATE {tbl} SET {col} = ? WHERE {col} = ?",
+                (keep_name, old_name),
+            )
+        conn.execute(
+            "UPDATE categories SET parent_id = ? WHERE parent_id = ?",
+            (keep[0], old[0]),
+        )
+        conn.execute("DELETE FROM categories WHERE id = ?", (old[0],))
+
+
 def backup_db_file(db_path: Path | None = None) -> Path | None:
     """Copies finance.db (+ its WAL/SHM sidecar files, if present) to a
     timestamped backup before a risky/bulk write - same pattern as
@@ -279,6 +362,8 @@ def init_db(db_path: Path | None = None) -> None:
         _migrate_category_root(conn)
         _populate_merchant_db(conn)
         _detect_internal_transfers(conn)
+        _migrate_income_tree(conn)
+        _merge_duplicate_categories(conn)
         row = conn.execute("SELECT version FROM schema_version").fetchone()
         if row is None:
             conn.execute(

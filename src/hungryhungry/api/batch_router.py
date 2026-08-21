@@ -20,7 +20,10 @@ router = APIRouter(prefix="/batch", tags=["batch"])
 
 def _run_categorize_in_background() -> None:
     try:
-        summary = run_batch(progress_callback=batch_status.update_progress)
+        summary = run_batch(
+            progress_callback=batch_status.update_progress,
+            step_callback=batch_status.set_step,
+        )
         batch_status.finish(summary)
     except Exception as exc:  # noqa: BLE001
         logger.exception("Background LLM batch failed")
@@ -43,6 +46,7 @@ def get_status() -> dict:
         "running": snap["running"],
         "done": snap["done"],
         "total": snap["total"],
+        "step": snap.get("step", ""),
         "feed": snap["feed"],
         "summary": summary.__dict__ if summary and hasattr(summary, "__dict__") else summary,
         "error": snap["error"],
@@ -59,6 +63,7 @@ async def stream_status():
                 "running": snap["running"],
                 "done": snap["done"],
                 "total": snap["total"],
+                "step": snap.get("step", ""),
                 "feed": snap["feed"],
                 "summary": summary.__dict__ if summary and hasattr(summary, "__dict__") else summary,
                 "error": snap["error"],

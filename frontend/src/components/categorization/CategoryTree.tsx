@@ -3,7 +3,10 @@ import { apiPost } from "../../api/client";
 import type { CategoryNode } from "../../types";
 import "./CategoryTree.css";
 
-const ROOT_NAME = "All Spending (Other By Default)";
+const ROOT_NAMES = new Set([
+  "All Spending (Other By Default)",
+  "All Income",
+]);
 const NODE_H = 32;
 const V_GAP = 48;
 const H_PAD = 12;
@@ -138,7 +141,7 @@ export default function CategoryTree({
 
   const handleClick = useCallback(
     async (node: CategoryNode) => {
-      if (node.name === ROOT_NAME) return;
+      if (ROOT_NAMES.has(node.name)) return;
       const endpoint = node.is_active
         ? `/categories/${node.id}/deactivate`
         : `/categories/${node.id}/reactivate`;
@@ -178,7 +181,7 @@ export default function CategoryTree({
 
   function renderNodes(pos: Positioned): React.ReactElement[] {
     const nodes: React.ReactElement[] = [];
-    const isRoot = pos.node.name === ROOT_NAME;
+    const isRoot = ROOT_NAMES.has(pos.node.name);
     const cls = [
       "tree-node",
       pos.node.is_active ? "active" : "inactive",
@@ -205,7 +208,9 @@ export default function CategoryTree({
           textAnchor="middle"
           style={{ fontSize: `${fontSize}px` }}
         >
-          {isRoot ? "All Spending" : pos.node.name}
+          {pos.node.name === "All Spending (Other By Default)"
+            ? "All Spending"
+            : pos.node.name}
         </text>
       </g>,
     );

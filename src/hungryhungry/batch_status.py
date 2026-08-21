@@ -26,6 +26,7 @@ _state: dict = {
     "running": False,
     "done": 0,
     "total": 0,
+    "step": "",  # current high-level step label (e.g. "Categorizing", "Running OCR")
     "feed": [],  # list[str], most recent first, capped
     "summary": None,  # process_llm.LLMBatchSummary once finished successfully
     "error": None,  # str, if the background thread raised
@@ -47,8 +48,16 @@ def start() -> bool:
     with _lock:
         if _state["running"]:
             return False
-        _state.update(running=True, done=0, total=0, feed=[], summary=None, error=None)
+        _state.update(running=True, done=0, total=0, step="", feed=[], summary=None, error=None)
         return True
+
+
+def set_step(step: str, done: int = 0, total: int = 0) -> None:
+    """Updates the current step label and optionally resets done/total counters."""
+    with _lock:
+        _state["step"] = step
+        _state["done"] = done
+        _state["total"] = total
 
 
 def update_progress(done: int, total: int, batch: list[dict]) -> None:

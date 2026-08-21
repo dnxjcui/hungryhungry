@@ -12,6 +12,7 @@ after every step. See docs/setup_ollama.md for the version caveat.
 from __future__ import annotations
 
 import json
+import re
 
 import requests
 from openai import OpenAI
@@ -26,6 +27,23 @@ _OLLAMA_NATIVE_BASE_URL = config.OLLAMA_BASE_URL.removesuffix("/v1")
 
 class LLMJSONError(Exception):
     """Raised when the model didn't return valid JSON after a retry."""
+
+
+def _fix_json(text: str) -> str:
+    """Attempts to fix common LLM JSON mistakes before parsing.
+
+    Handles: code fences, Python-style multi-line string concatenation
+    ("foo "\n  "bar" → "foo bar"), and trailing commas."""
+    text = text.strip()
+    if text.startswith("```"):
+        text = re.sub(r"^```\w*\n?", "", text)
+        text = re.sub(r"\n?```$", "", text)
+        text = text.strip()
+    # Python-style multi-line string concatenation: "...<ws>"<newline><ws>"..."
+    text = re.sub(r'"\s*\n\s*"', "", text)
+    # Trailing commas before } or ]
+    text = re.sub(r",\s*([}\]])", r"\1", text)
+    return text
 
 
 def _client() -> OpenAI:
@@ -51,7 +69,7 @@ def chat_json(system_prompt: str, user_prompt: str, model: str | None = None) ->
     content = response.choices[0].message.content
 
     try:
-        parsed = json.loads(content)
+        parsed = json.loads(_fix_json(content))
         # Every caller's prompt asks for a JSON OBJECT of a specific shape
         # (e.g. {"items_pass1": [...], ...}), but a small model sometimes
         # emits a bare JSON array instead (confirmed by a real crash - a
@@ -78,7 +96,7 @@ def chat_json(system_prompt: str, user_prompt: str, model: str | None = None) ->
     retry_content = retry_response.choices[0].message.content
 
     try:
-        retry_parsed = json.loads(retry_content)
+        retry_parsed = json.loads(_fix_json(retry_content))
         if not isinstance(retry_parsed, dict):
             raise json.JSONDecodeError(
                 "expected a JSON object, got " + type(retry_parsed).__name__, retry_content, 0

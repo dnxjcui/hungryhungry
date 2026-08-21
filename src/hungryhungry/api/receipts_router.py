@@ -36,7 +36,10 @@ def list_receipts() -> list[dict]:
 async def upload_receipt(file: UploadFile = File(...)) -> dict:
     data = await file.read()
     filename = file.filename or "receipt"
-    receipt_id = receipt_watcher.register_receipt_bytes(filename, data)
+    try:
+        receipt_id = receipt_watcher.register_receipt_bytes(filename, data)
+    except ValueError as exc:
+        return {"error": str(exc), "duplicate": True}
     return {"receipt_id": receipt_id}
 
 

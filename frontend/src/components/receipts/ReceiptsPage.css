@@ -10,15 +10,8 @@
   margin-bottom: 1.5rem;
 }
 
-.upload-row {
-  display: flex;
-  gap: 0.75rem;
-  align-items: center;
-}
-
-.file-input {
-  font-size: 0.85rem;
-  color: var(--text-secondary);
+.file-input-hidden {
+  display: none;
 }
 
 .upload-btn {
@@ -26,8 +19,9 @@
   border: none;
   border-radius: var(--radius);
   color: #fff;
-  padding: 0.4rem 1.25rem;
+  padding: 0.5rem 1.5rem;
   font-size: 0.9rem;
+  cursor: pointer;
   transition: background var(--transition);
 }
 
@@ -38,6 +32,34 @@
 .upload-btn:disabled {
   opacity: 0.5;
   cursor: not-allowed;
+}
+
+.dup-prompt {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  margin-top: 0.75rem;
+  padding: 0.5rem 0.75rem;
+  background: rgba(248, 81, 73, 0.1);
+  border: 1px solid rgba(248, 81, 73, 0.3);
+  border-radius: var(--radius);
+  font-size: 0.85rem;
+  color: var(--danger);
+}
+
+.dup-dismiss {
+  background: transparent;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  color: var(--text-muted);
+  padding: 0.2rem 0.6rem;
+  font-size: 0.8rem;
+  cursor: pointer;
+}
+
+.dup-dismiss:hover {
+  background: var(--bg-tertiary);
+  color: var(--text-primary);
 }
 
 .review-section {

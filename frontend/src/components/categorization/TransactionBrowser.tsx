@@ -12,10 +12,14 @@ interface Props {
   onRefresh: () => void;
 }
 
+const TXN_PAGE_SIZES = [10, 25, 50];
+
 export default function TransactionBrowser({ categories, onRefresh }: Props) {
   const [filter, setFilter] = useState("All");
   const [rows, setRows] = useState<Transaction[]>([]);
   const [loading, setLoading] = useState(false);
+  const [pageSize, setPageSize] = useState(25);
+  const [page, setPage] = useState(0);
 
   const loadTxns = () => {
     setLoading(true);
@@ -30,6 +34,7 @@ export default function TransactionBrowser({ categories, onRefresh }: Props) {
   };
 
   useEffect(() => {
+    setPage(0);
     loadTxns();
   }, [filter]);
 
@@ -72,6 +77,39 @@ export default function TransactionBrowser({ categories, onRefresh }: Props) {
         <p className="text-muted">No transactions in this category.</p>
       ) : (
         <div className="txn-table-wrapper">
+          <div className="txn-pagination">
+            <div className="txn-page-size">
+              <span className="text-muted">Show</span>
+              <select
+                value={pageSize}
+                onChange={(e) => { setPageSize(Number(e.target.value)); setPage(0); }}
+                className="txn-page-size-select"
+              >
+                {TXN_PAGE_SIZES.map((s) => (
+                  <option key={s} value={s}>{s}</option>
+                ))}
+              </select>
+            </div>
+            <div className="txn-page-nav">
+              <button
+                className="txn-page-btn"
+                disabled={page === 0}
+                onClick={() => setPage(page - 1)}
+              >
+                &lsaquo;
+              </button>
+              <span className="text-muted">
+                {page + 1} / {Math.max(1, Math.ceil(rows.length / pageSize))}
+              </span>
+              <button
+                className="txn-page-btn"
+                disabled={page >= Math.ceil(rows.length / pageSize) - 1}
+                onClick={() => setPage(page + 1)}
+              >
+                &rsaquo;
+              </button>
+            </div>
+          </div>
           <table className="txn-table">
             <thead>
               <tr>
@@ -82,7 +120,7 @@ export default function TransactionBrowser({ categories, onRefresh }: Props) {
               </tr>
             </thead>
             <tbody>
-              {rows.map((r) => (
+              {rows.slice(page * pageSize, (page + 1) * pageSize).map((r) => (
                 <tr key={r.id}>
                   <td className="text-muted">{r.date}</td>
                   <td>

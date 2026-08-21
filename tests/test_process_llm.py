@@ -355,7 +355,7 @@ def test_parse_receipts_adds_a_separate_tax_line_item(db_with_receipt):
     assert items[1]["item_name"] == "Tax"
     assert items[1]["price_final"] == 0.46
     assert items[1]["include_in_totals"] == 1
-    assert items[1]["category"] == "Other"
+    assert items[1]["category"] == "Tax"
 
 
 def test_parse_receipts_skips_tax_line_when_no_tax_reported(db_with_receipt):

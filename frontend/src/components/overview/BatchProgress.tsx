@@ -27,18 +27,24 @@ export default function BatchProgress() {
     const pct =
       snap.total > 0 ? Math.round((snap.done / snap.total) * 100) : 0;
     const isLoading = snap.done === 0 && snap.total > 0;
+    const stepLabel = snap.step || "Starting batch";
+
+    let headerText: string;
+    if (isLoading) {
+      headerText = "Loading model into memory...";
+    } else if (snap.total > 0) {
+      headerText = `${stepLabel}... ${snap.done}/${snap.total}`;
+    } else {
+      headerText = `${stepLabel}...`;
+    }
 
     return (
       <div className="batch-progress">
-        <div className="progress-header">
-          {isLoading
-            ? "Loading model into memory..."
-            : `Categorizing... ${snap.done}/${snap.total}`}
-        </div>
+        <div className="progress-header">{headerText}</div>
         <div className="progress-bar-track">
           <div
-            className="progress-bar-fill"
-            style={{ width: `${isLoading ? 0 : pct}%` }}
+            className={`progress-bar-fill${snap.total === 0 && !isLoading ? " indeterminate" : ""}`}
+            style={{ width: `${isLoading ? 0 : snap.total > 0 ? pct : 100}%` }}
           />
         </div>
         {snap.feed.length > 0 && (

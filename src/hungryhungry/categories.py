@@ -58,6 +58,8 @@ def find_matching_transaction_ids(conn, merchant_name: str, only_uncategorized: 
 
 
 FALLBACK_CATEGORY = "All Spending (Other By Default)"
+INCOME_ROOT = "All Income"
+_PROTECTED_ROOTS = {FALLBACK_CATEGORY, INCOME_ROOT}
 
 
 def get_category_tree(include_inactive: bool = False) -> list[dict]:
@@ -262,10 +264,9 @@ def deactivate_category(category_id: int, _caused_by: int | None = None) -> dict
             raise ValueError(f"No category with id={category_id}")
         if not row["is_active"]:
             return {"already_inactive": True}
-        if row["name"] == FALLBACK_CATEGORY:
+        if row["name"] in _PROTECTED_ROOTS:
             raise ValueError(
-                f'"{FALLBACK_CATEGORY}" is the fallback every other deactivation reassigns '
-                "into - it can't be deactivated itself."
+                f'"{row["name"]}" is a root category and cannot be deactivated.'
             )
 
         if row["parent_id"] is not None:

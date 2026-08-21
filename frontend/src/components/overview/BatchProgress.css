@@ -27,6 +27,17 @@
   transition: width 0.3s ease;
 }
 
+.progress-bar-fill.indeterminate {
+  width: 30% !important;
+  animation: indeterminate 1.5s ease-in-out infinite;
+}
+
+@keyframes indeterminate {
+  0% { margin-left: 0; }
+  50% { margin-left: 70%; }
+  100% { margin-left: 0; }
+}
+
 .progress-feed {
   max-height: 160px;
   overflow-y: auto;
