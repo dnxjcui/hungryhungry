@@ -21,7 +21,7 @@ import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from hungryhungry import categories, config, llm_client, matching, ocr, receipt_watcher, web_search
+from hungryhungry import categories, config, llm_client, matching, merchant_resolution, ocr, receipt_watcher, web_search
 from hungryhungry.db import db_setup
 from hungryhungry.llm_client import LLMJSONError
 from hungryhungry.logging_setup import get_logger
@@ -960,6 +960,13 @@ def run_batch(progress_callback=None) -> LLMBatchSummary:
             summary.errors.extend(errors)
         except Exception as exc:  # noqa: BLE001
             logger.exception("Unexpected error during receipt parsing")
+            summary.errors.append(str(exc))
+
+        try:
+            resolve_counts = merchant_resolution.resolve_all_pending(conn)
+            logger.info(f"Merchant resolution: {resolve_counts}")
+        except Exception as exc:  # noqa: BLE001
+            logger.exception("Unexpected error during merchant resolution")
             summary.errors.append(str(exc))
 
         try:

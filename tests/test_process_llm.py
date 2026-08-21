@@ -8,8 +8,9 @@ from hungryhungry.llm_client import LLMJSONError
 
 
 @pytest.fixture(autouse=True)
-def _mock_web_search():
-    with patch("hungryhungry.process_llm.web_search.search_merchants_batch", return_value={}):
+def _mock_external_services():
+    with patch("hungryhungry.process_llm.web_search.search_merchants_batch", return_value={}), \
+         patch("hungryhungry.process_llm.merchant_resolution.resolve_all_pending", return_value={"resolved": 0, "unresolved": 0}):
         yield
 
 

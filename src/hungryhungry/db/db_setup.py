@@ -18,7 +18,7 @@ from typing import Iterator
 from hungryhungry import config
 
 SCHEMA_PATH = Path(__file__).resolve().parent / "schema.sql"
-CURRENT_SCHEMA_VERSION = 11
+CURRENT_SCHEMA_VERSION = 12
 
 # Columns added after a table's initial CREATE TABLE IF NOT EXISTS shipped -
 # that statement is a no-op against an already-existing table, so a column
@@ -37,6 +37,7 @@ _ADDED_COLUMNS: dict[str, list[tuple[str, str]]] = {
         ("source_hash", "TEXT"),
         ("duplicate_of_receipt_id", "INTEGER"),
         ("is_removed", "BOOLEAN NOT NULL DEFAULT 0"),
+        ("bank_merchant_id", "INTEGER"),
     ],
     "categories": [
         ("is_active", "BOOLEAN NOT NULL DEFAULT 1"),

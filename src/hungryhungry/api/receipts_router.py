@@ -11,7 +11,7 @@ from fastapi.responses import Response
 from pydantic import BaseModel
 from PIL import Image
 
-from hungryhungry import config, matching, receipt_watcher
+from hungryhungry import config, matching, merchant_resolution, receipt_watcher
 from hungryhungry.matching import receipt_category_label
 from hungryhungry.db import db_setup
 from hungryhungry.logging_setup import get_logger
@@ -278,3 +278,19 @@ def reject_duplicate(receipt_id: int) -> dict:
         )
         conn.commit()
     return {"rejected": True}
+
+
+class AssignMerchantBody(BaseModel):
+    merchant_id: int
+
+
+@router.post("/{receipt_id}/assign-merchant")
+def assign_merchant(receipt_id: int, body: AssignMerchantBody) -> dict:
+    with db_setup.get_connection() as conn:
+        conn.execute(
+            "UPDATE receipts SET bank_merchant_id = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+            (body.merchant_id, receipt_id),
+        )
+        merchant_resolution.save_receipt_example(conn, body.merchant_id, receipt_id)
+        conn.commit()
+    return {"assigned": True}
