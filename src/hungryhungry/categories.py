@@ -154,11 +154,12 @@ def get_top_level_ancestor(name: str) -> str:
     return name
 
 
-def add_category(name: str, parent_name: str | None = None) -> None:
+def add_category(name: str, parent_name: str | None = None) -> dict:
     name = name.strip()
     if not name:
         raise ValueError("Category name cannot be empty")
 
+    rescan_count = 0
     with db_setup.get_connection() as conn:
         if conn.execute("SELECT 1 FROM categories WHERE name = ?", (name,)).fetchone():
             raise ValueError(f'"{name}" already exists')
@@ -180,7 +181,44 @@ def add_category(name: str, parent_name: str | None = None) -> None:
             "INSERT INTO categories (name, parent_id) VALUES (?, ?)",
             (name, parent_id),
         )
+
+        if parent_name and parent_name != FALLBACK_CATEGORY:
+            rescan_count = _trigger_rescan_for_parent(conn, parent_name)
+
         conn.commit()
+
+    return {"added": name, "rescan_queued": rescan_count}
+
+
+def _trigger_rescan_for_parent(conn, parent_name: str) -> int:
+    """Clears llm_category on transactions and receipt item categories
+    matching the parent from the last 30 days, so they get re-categorized
+    with the new child available."""
+    txn_result = conn.execute(
+        "UPDATE transactions SET llm_category = NULL, updated_at = CURRENT_TIMESTAMP "
+        "WHERE llm_category = ? AND date >= date('now', '-30 days') "
+        "AND matched_receipt_id IS NULL",
+        (parent_name,),
+    )
+    txn_count = txn_result.rowcount
+
+    item_result = conn.execute(
+        "UPDATE receipt_items SET category = NULL, updated_at = CURRENT_TIMESTAMP "
+        "WHERE category = ? AND receipt_id IN ("
+        "  SELECT id FROM receipts WHERE date >= date('now', '-30 days') "
+        "  AND is_removed = 0"
+        ")",
+        (parent_name,),
+    )
+    item_count = item_result.rowcount
+
+    total = txn_count + item_count
+    if total:
+        logger.info(
+            f"Queued {txn_count} transactions + {item_count} receipt items "
+            f"for re-categorization after adding child to '{parent_name}'"
+        )
+    return total
 
 
 def add_category_with_children(name: str, children: list[str]) -> None:

@@ -29,8 +29,7 @@ class AddCategoryBody(BaseModel):
 
 @router.post("")
 def add_category(body: AddCategoryBody) -> dict:
-    categories.add_category(body.name, body.parent_name)
-    return {"added": body.name}
+    return categories.add_category(body.name, body.parent_name)
 
 
 class AddWithChildrenBody(BaseModel):

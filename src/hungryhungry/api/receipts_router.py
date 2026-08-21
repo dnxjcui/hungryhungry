@@ -280,6 +280,27 @@ def reject_duplicate(receipt_id: int) -> dict:
     return {"rejected": True}
 
 
+class UpdateItemCategoryBody(BaseModel):
+    category: str | None
+
+
+@router.post("/{receipt_id}/items/{item_id}/category")
+def update_item_category(receipt_id: int, item_id: int, body: UpdateItemCategoryBody) -> dict:
+    with db_setup.get_connection() as conn:
+        row = conn.execute(
+            "SELECT id FROM receipt_items WHERE id = ? AND receipt_id = ?",
+            (item_id, receipt_id),
+        ).fetchone()
+        if not row:
+            return {"error": "item not found"}
+        conn.execute(
+            "UPDATE receipt_items SET category = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+            (body.category, item_id),
+        )
+        conn.commit()
+    return {"updated": item_id, "category": body.category}
+
+
 class AssignMerchantBody(BaseModel):
     merchant_id: int
 

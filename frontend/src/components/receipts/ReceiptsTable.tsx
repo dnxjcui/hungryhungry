@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { apiGet, apiPost } from "../../api/client";
 import type { Receipt, ReceiptItem } from "../../types";
 import "./ReceiptsTable.css";
@@ -29,6 +29,11 @@ export default function ReceiptsTable({ receipts, onRefresh }: Props) {
   const [expanded, setExpanded] = useState<Set<number>>(new Set());
   const [items, setItems] = useState<Record<number, ReceiptItem[]>>({});
   const [reprocessing, setReprocessing] = useState<Set<number>>(new Set());
+  const [categoryNames, setCategoryNames] = useState<string[]>([]);
+
+  useEffect(() => {
+    apiGet<string[]>("/categories/names").then(setCategoryNames);
+  }, []);
 
   const toggleExpand = async (id: number) => {
     const next = new Set(expanded);
@@ -58,6 +63,22 @@ export default function ReceiptsTable({ receipts, onRefresh }: Props) {
       return next;
     });
     onRefresh();
+  };
+
+  const handleItemCategory = async (
+    receiptId: number,
+    itemId: number,
+    category: string | null,
+  ) => {
+    await apiPost(`/receipts/${receiptId}/items/${itemId}/category`, {
+      category,
+    });
+    setItems((prev) => ({
+      ...prev,
+      [receiptId]: prev[receiptId]?.map((it) =>
+        it.id === itemId ? { ...it, category } : it,
+      ),
+    }));
   };
 
   if (receipts.length === 0) {
@@ -163,8 +184,25 @@ export default function ReceiptsTable({ receipts, onRefresh }: Props) {
                                 {items[r.id].map((item) => (
                                   <tr key={item.id}>
                                     <td>{item.item_name}</td>
-                                    <td className="text-muted">
-                                      {item.category ?? "--"}
+                                    <td>
+                                      <select
+                                        className="item-category-select"
+                                        value={item.category ?? ""}
+                                        onChange={(e) =>
+                                          handleItemCategory(
+                                            r.id,
+                                            item.id,
+                                            e.target.value || null,
+                                          )
+                                        }
+                                      >
+                                        <option value="">--</option>
+                                        {categoryNames.map((c) => (
+                                          <option key={c} value={c}>
+                                            {c}
+                                          </option>
+                                        ))}
+                                      </select>
                                     </td>
                                     <td className="right">
                                       {fmt(item.price_final)}

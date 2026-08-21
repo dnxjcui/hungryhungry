@@ -373,3 +373,54 @@ def test_remove_merchant_rule(db):
     categories.remove_merchant_rule(rule_id)
 
     assert categories.list_merchant_rules() == []
+
+
+def test_add_child_category_queues_parent_transactions_for_rescan(db):
+    with db_setup.get_connection() as conn:
+        conn.execute("INSERT INTO accounts (name, type) VALUES ('Checking', 'checking')")
+        conn.execute(
+            "INSERT INTO transactions (account_id, date, raw_name, amount, llm_category) VALUES "
+            "(1, date('now', '-5 days'), 'WHOLE FOODS', 50.0, 'Food'), "
+            "(1, date('now', '-60 days'), 'OLD FOOD', 30.0, 'Food')"
+        )
+        conn.commit()
+
+    result = categories.add_category("Fast Food", parent_name="Food")
+
+    assert result["rescan_queued"] >= 1
+    with db_setup.get_connection() as conn:
+        rows = conn.execute(
+            "SELECT raw_name, llm_category FROM transactions ORDER BY id"
+        ).fetchall()
+    assert rows[0]["llm_category"] is None  # recent — cleared for rescan
+    assert rows[1]["llm_category"] == "Food"  # older than 30 days — untouched
+
+
+def test_add_child_category_queues_receipt_items_for_rescan(db):
+    with db_setup.get_connection() as conn:
+        conn.execute(
+            "INSERT INTO receipts (date, llm_processed, is_removed, match_status, image_path) "
+            "VALUES (date('now', '-3 days'), 1, 0, 'matched', 'test.jpg')"
+        )
+        conn.execute(
+            "INSERT INTO receipt_items (receipt_id, item_name, category, verification_status) "
+            "VALUES (1, 'Burger', 'Food', 'auto_verified')"
+        )
+        conn.commit()
+
+    result = categories.add_category("Fast Food", parent_name="Food")
+
+    assert result["rescan_queued"] >= 1
+    with db_setup.get_connection() as conn:
+        item = conn.execute("SELECT category FROM receipt_items WHERE id = 1").fetchone()
+    assert item["category"] is None
+
+
+def test_add_top_level_category_does_not_trigger_rescan(db):
+    result = categories.add_category("Hobbies")
+    assert result["rescan_queued"] == 0
+
+
+def test_add_child_to_root_does_not_trigger_rescan(db):
+    result = categories.add_category("NewTop", parent_name=ROOT_NAME)
+    assert result["rescan_queued"] == 0
