@@ -163,12 +163,18 @@ The category list is a tree - some categories have more specific children
 listed after "or more specifically". Prefer the most specific child you're
 confident about; use the parent name only when you can't tell which child
 applies (e.g. "Amazon" alone, with no further detail, could be almost
-anything - use the general parent, not a guessed child):
+anything - use the general parent, not a guessed child).
+
+CRITICAL: you MUST use ONLY the exact category names listed below. NEVER
+invent or create a new category name. If nothing fits well, use the
+closest parent category from the list.
+
+Available categories:
 {_render_category_tree_for_prompt()}
 {examples}
 {web_section}
 For each transaction, determine:
-- category: a name from the list above (parent OR child)
+- category: an EXACT name from the list above (parent OR child) — never invent a new one
 - normalized_merchant: a clean, human-readable merchant name (e.g.
   "SQ *TRADER JOES #123" -> "Trader Joe's")
 
@@ -241,12 +247,15 @@ matters because two OCR passes of the same item are compared against each
 other afterward, and reporting tax-inclusive on one item but not the other
 would look like a genuine price disagreement when it isn't one.
 
-For each item, also assign a category from this tree (parent OR a more
-specific child) - the SAME category system used for bank transactions, so
-that when this receipt is matched to its bank transaction, its items can
-replace that transaction's single category with a real per-item breakdown
-(e.g. an Amazon order containing both laundry detergent and ramen should be
-split into their own categories, not left as one "Shopping" lump):
+For each item, assign a "category" from this tree — you MUST use one of the
+EXACT category names listed below (parent OR child). NEVER invent a new
+category name. If no existing category fits perfectly, use the closest
+parent category. You may optionally also include a "suggested_category"
+field with a more specific name you think would be useful — this will NOT
+be used as the item's category, only tracked as a suggestion for the user
+to consider adding later.
+
+Available categories:
 {_render_category_tree_for_prompt()}
 {category_examples}
 
@@ -258,8 +267,8 @@ explanation:
   "total": <number>,
   "subtotal": <number or null>,
   "tax": <number or null>,
-  "items_pass1": [{{"name": "<string>", "price": <number>, "quantity": <integer>, "category": "<string>"}}, ...],
-  "items_pass2": [{{"name": "<string>", "price": <number>, "quantity": <integer>, "category": "<string>"}}, ...]
+  "items_pass1": [{{"name": "<string>", "price": <number>, "quantity": <integer>, "category": "<string>", "suggested_category": "<string or null>"}}, ...],
+  "items_pass2": [{{"name": "<string>", "price": <number>, "quantity": <integer>, "category": "<string>", "suggested_category": "<string or null>"}}, ...]
 }}
 "purchase_date" is the date the purchase was made (NOT a return window, NOT
 a delivery date, NOT an invoice generation/print date - the actual
@@ -339,6 +348,7 @@ def categorize_transactions(conn, progress_callback=None) -> tuple[int, list[str
     categorized, not just a bare percentage (see app.py's Categorize Now
     button)."""
     errors: list[str] = []
+    valid_cats = set(categories.get_all_category_names())
     # Computed BEFORE the merchant-rule pass, not after - otherwise `total`
     # would only reflect what's left for the LLM while `updated` keeps
     # accumulating against the ORIGINAL pending count, letting
@@ -378,7 +388,10 @@ def categorize_transactions(conn, progress_callback=None) -> tuple[int, list[str
             if result is None:
                 errors.append(f"No result returned for transaction id={txn['id']}")
                 continue
-            category = result.get("category", "Other")
+            category = result.get("category", categories.FALLBACK_CATEGORY)
+            if category not in valid_cats:
+                logger.warning("LLM invented category %r for txn %d, falling back", category, txn["id"])
+                category = categories.FALLBACK_CATEGORY
             normalized = result.get("normalized_merchant")
             conn.execute(
                 "UPDATE transactions SET llm_category=?, llm_normalized_merchant=?, "
@@ -462,6 +475,29 @@ def suggest_categories(sample_size: int = 60) -> list[dict]:
         children = [] if parent else [c for c in s.get("children", []) if c and c not in existing_names]
         suggestions.append({"name": name, "parent": parent, "children": children})
 
+    with db_setup.get_connection() as conn:
+        suggested_rows = conn.execute(
+            "SELECT suggested_category, COUNT(*) as cnt "
+            "FROM receipt_items WHERE suggested_category IS NOT NULL "
+            "GROUP BY suggested_category ORDER BY cnt DESC LIMIT 10"
+        ).fetchall()
+    for row in suggested_rows:
+        name = row["suggested_category"]
+        if name in existing_names or any(s["name"] == name for s in suggestions):
+            continue
+        best_parent = None
+        for tl in top_level_names:
+            if tl.lower() in name.lower() or name.lower() in tl.lower():
+                best_parent = tl
+                break
+        suggestions.append({
+            "name": name,
+            "parent": best_parent,
+            "children": [],
+            "item_count": row["cnt"],
+        })
+
+    suggestions.sort(key=lambda s: s.get("item_count", 0), reverse=True)
     return suggestions[:5]
 
 
@@ -526,7 +562,7 @@ def _align_items(
     return pairs
 
 
-def _resolve_item(item1: dict | None, item2: dict | None) -> dict:
+def _resolve_item(item1: dict | None, item2: dict | None, valid_categories: set[str] | None = None) -> dict:
     """Applies the discrepancy rule: agreement (within tolerance) on both
     price AND presence in both passes auto-verifies and counts toward
     totals; anything else is held for manual review, per the explicit
@@ -535,11 +571,13 @@ def _resolve_item(item1: dict | None, item2: dict | None) -> dict:
     price1 = _coerce_float((item1 or {}).get("price"))
     price2 = _coerce_float((item2 or {}).get("price"))
     quantity = (item1 or item2 or {}).get("quantity", 1)
-    # Category is a semantic judgment, not an OCR reading - the two passes
-    # aren't expected to disagree on it the way they can on price, so just
-    # take whichever pass has it (preferring pass 1) rather than treating a
-    # mismatch here as a discrepancy needing manual review.
     category = (item1 or {}).get("category") or (item2 or {}).get("category") or "Other"
+    suggested_category = (item1 or {}).get("suggested_category") or (item2 or {}).get("suggested_category")
+
+    if valid_categories and category not in valid_categories:
+        if not suggested_category:
+            suggested_category = category
+        category = categories.FALLBACK_CATEGORY
 
     agrees = (
         price1 is not None
@@ -551,6 +589,7 @@ def _resolve_item(item1: dict | None, item2: dict | None) -> dict:
         return {
             "item_name": name,
             "category": category,
+            "suggested_category": suggested_category,
             "price_pass1": price1,
             "price_pass2": price2,
             "price_final": price1,
@@ -564,6 +603,7 @@ def _resolve_item(item1: dict | None, item2: dict | None) -> dict:
     return {
         "item_name": name,
         "category": category,
+        "suggested_category": suggested_category,
         "price_pass1": price1,
         "price_pass2": price2,
         "price_final": None,
@@ -665,6 +705,7 @@ def _extraction_looks_incomplete(response: dict) -> bool:
 def parse_receipts(conn) -> tuple[int, list[str]]:
     processed = 0
     errors: list[str] = []
+    valid_cats = set(categories.get_all_category_names())
 
     rows = conn.execute(
         "SELECT id, date, image_path, ocr_text_pass1, ocr_text_pass2 FROM receipts "
@@ -715,17 +756,18 @@ def parse_receipts(conn) -> tuple[int, list[str]]:
         has_discrepancy = False
 
         for sort_order, (item1, item2) in enumerate(aligned):
-            resolved = _resolve_item(item1, item2)
+            resolved = _resolve_item(item1, item2, valid_categories=valid_cats)
             has_discrepancy = has_discrepancy or resolved["has_discrepancy"]
             conn.execute(
-                "INSERT INTO receipt_items (receipt_id, item_name, category, price_pass1, "
+                "INSERT INTO receipt_items (receipt_id, item_name, category, suggested_category, price_pass1, "
                 "price_pass2, price_final, quantity, has_discrepancy, discrepancy_details, "
                 "verification_status, verified_at, verified_by, include_in_totals, sort_order) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     row["id"],
                     resolved["item_name"],
                     resolved["category"],
+                    resolved["suggested_category"],
                     resolved["price_pass1"],
                     resolved["price_pass2"],
                     resolved["price_final"],
@@ -855,21 +897,29 @@ def parse_single_receipt(conn, receipt_id: int, keep_alive: str | None = None) -
             if retry_covered > original_covered:
                 response = retry_response
 
+    valid_cats = set(categories.get_all_category_names())
+
+    conn.execute(
+        "DELETE FROM receipt_items WHERE receipt_id = ? AND verification_status != 'user_corrected'",
+        (receipt_id,),
+    )
+
     aligned = _align_items(response.get("items_pass1", []), response.get("items_pass2", []))
     has_discrepancy = False
 
     for sort_order, (item1, item2) in enumerate(aligned):
-        resolved = _resolve_item(item1, item2)
+        resolved = _resolve_item(item1, item2, valid_categories=valid_cats)
         has_discrepancy = has_discrepancy or resolved["has_discrepancy"]
         conn.execute(
-            "INSERT INTO receipt_items (receipt_id, item_name, category, price_pass1, "
+            "INSERT INTO receipt_items (receipt_id, item_name, category, suggested_category, price_pass1, "
             "price_pass2, price_final, quantity, has_discrepancy, discrepancy_details, "
             "verification_status, verified_at, verified_by, include_in_totals, sort_order) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 receipt_id,
                 resolved["item_name"],
                 resolved["category"],
+                resolved["suggested_category"],
                 resolved["price_pass1"],
                 resolved["price_pass2"],
                 resolved["price_final"],
@@ -932,6 +982,24 @@ def parse_single_receipt(conn, receipt_id: int, keep_alive: str | None = None) -
 
     if keep_alive:
         llm_client.set_keep_alive(keep_alive)
+
+
+def has_pending_work() -> bool:
+    """Quick check: are there uncategorized transactions or unprocessed receipts?"""
+    with db_setup.get_connection() as conn:
+        uncategorized = conn.execute(
+            "SELECT 1 FROM active_transactions WHERE llm_category IS NULL LIMIT 1"
+        ).fetchone()
+        if uncategorized:
+            return True
+        unprocessed = conn.execute(
+            "SELECT 1 FROM receipts WHERE is_removed = 0 AND ("
+            "  (ocr_completed_at IS NULL AND image_path IS NOT NULL) OR "
+            "  (ocr_completed_at IS NOT NULL AND llm_processed = 0) OR "
+            "  (llm_processed = 1 AND match_status = 'unmatched' AND needs_review = 0)"
+            ") LIMIT 1"
+        ).fetchone()
+        return unprocessed is not None
 
 
 def run_batch(progress_callback=None, step_callback=None) -> LLMBatchSummary:

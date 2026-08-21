@@ -11,7 +11,7 @@ from starlette.responses import StreamingResponse
 
 from hungryhungry import batch_status
 from hungryhungry.logging_setup import get_logger
-from hungryhungry.process_llm import run_batch
+from hungryhungry.process_llm import has_pending_work, run_batch
 
 logger = get_logger(__name__)
 
@@ -32,6 +32,10 @@ def _run_categorize_in_background() -> None:
 
 @router.post("/run")
 def start_batch() -> dict:
+    if batch_status.is_running():
+        return {"started": False, "reason": "already_running"}
+    if not has_pending_work():
+        return {"started": False, "reason": "nothing_to_process"}
     if not batch_status.start():
         return {"started": False, "reason": "already_running"}
     threading.Thread(target=_run_categorize_in_background, daemon=True).start()

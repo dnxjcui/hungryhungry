@@ -40,6 +40,9 @@ _ADDED_COLUMNS: dict[str, list[tuple[str, str]]] = {
         ("is_removed", "BOOLEAN NOT NULL DEFAULT 0"),
         ("bank_merchant_id", "INTEGER"),
     ],
+    "receipt_items": [
+        ("suggested_category", "TEXT"),
+    ],
     "categories": [
         ("is_active", "BOOLEAN NOT NULL DEFAULT 1"),
     ],

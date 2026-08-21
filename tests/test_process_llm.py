@@ -55,7 +55,7 @@ def test_categorize_transactions_updates_all_rows(db_with_uncategorized_transact
         "results": [
             {"id": 1, "category": "Groceries", "normalized_merchant": "Merchant 0"},
             {"id": 2, "category": "Dining", "normalized_merchant": "Merchant 1"},
-            {"id": 3, "category": "Other", "normalized_merchant": "Merchant 2"},
+            {"id": 3, "category": "Health", "normalized_merchant": "Merchant 2"},
         ]
     }
     with patch("hungryhungry.process_llm.llm_client.chat_json", return_value=fake_response):
@@ -68,7 +68,34 @@ def test_categorize_transactions_updates_all_rows(db_with_uncategorized_transact
     with db_setup.get_connection() as conn:
         rows = conn.execute("SELECT llm_category FROM transactions ORDER BY id").fetchall()
 
-    assert [r["llm_category"] for r in rows] == ["Groceries", "Dining", "Other"]
+    assert [r["llm_category"] for r in rows] == ["Groceries", "Dining", "Health"]
+
+
+def test_categorize_transactions_rejects_invented_category(db_with_uncategorized_transactions):
+    from hungryhungry import categories
+
+    fake_response = {
+        "results": [
+            {"id": 1, "category": "Groceries", "normalized_merchant": "Merchant 0"},
+            {"id": 2, "category": "Invented Category", "normalized_merchant": "Merchant 1"},
+            {"id": 3, "category": "Health", "normalized_merchant": "Merchant 2"},
+        ]
+    }
+    with patch("hungryhungry.process_llm.llm_client.chat_json", return_value=fake_response):
+        with db_setup.get_connection() as conn:
+            updated, errors = process_llm.categorize_transactions(conn)
+
+    assert updated == 3
+    assert errors == []
+
+    with db_setup.get_connection() as conn:
+        rows = conn.execute("SELECT llm_category FROM transactions ORDER BY id").fetchall()
+
+    assert [r["llm_category"] for r in rows] == [
+        "Groceries",
+        categories.FALLBACK_CATEGORY,
+        "Health",
+    ]
 
 
 def test_categorize_transactions_records_missing_results(db_with_uncategorized_transactions):
@@ -389,7 +416,7 @@ def test_categorize_transactions_calls_progress_callback_with_total(
         "results": [
             {"id": 1, "category": "Groceries", "normalized_merchant": "Merchant 0"},
             {"id": 2, "category": "Dining", "normalized_merchant": "Merchant 1"},
-            {"id": 3, "category": "Other", "normalized_merchant": "Merchant 2"},
+            {"id": 3, "category": "Health", "normalized_merchant": "Merchant 2"},
         ]
     }
     calls = []
@@ -403,7 +430,7 @@ def test_categorize_transactions_calls_progress_callback_with_total(
     assert len(calls) == 1  # one batch
     done, total, batch = calls[0]
     assert (done, total) == (3, 3)  # all 3 pending at start, all done
-    assert {b["category"] for b in batch} == {"Groceries", "Dining", "Other"}
+    assert {b["category"] for b in batch} == {"Groceries", "Dining", "Health"}
 
 
 def test_categorize_transactions_uses_custom_categories_in_prompt(

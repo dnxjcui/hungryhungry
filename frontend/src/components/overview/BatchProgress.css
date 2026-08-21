@@ -77,6 +77,12 @@
   color: var(--danger);
 }
 
+.batch-info {
+  background: rgba(56, 132, 255, 0.1);
+  border: 1px solid rgba(56, 132, 255, 0.3);
+  color: var(--text-secondary);
+}
+
 .dismiss-btn {
   background: transparent;
   border: 1px solid var(--border);

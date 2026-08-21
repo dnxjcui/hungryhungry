@@ -63,11 +63,16 @@ export default function OverviewPage() {
     }
   };
 
+  const [batchMessage, setBatchMessage] = useState<string | null>(null);
+
   const handleCategorize = async () => {
-    const res = await apiPost<{ started: boolean }>("/batch/run");
+    setBatchMessage(null);
+    const res = await apiPost<{ started: boolean; reason?: string }>("/batch/run");
     if (res.started) {
       setBatchRunning(true);
       setBatchKey((k) => k + 1);
+    } else if (res.reason === "nothing_to_process") {
+      setBatchMessage("Nothing to process — no uncategorized transactions or unprocessed receipts.");
     }
   };
 
@@ -108,6 +113,15 @@ export default function OverviewPage() {
           {syncResult.errors.length > 0
             ? `Synced with ${syncResult.errors.length} issue(s): ${syncResult.errors.join("; ")}`
             : `Synced ${syncResult.items_synced} institution(s), ${syncResult.transactions_added} new transaction(s).`}
+        </div>
+      )}
+
+      {batchMessage && (
+        <div className="batch-result batch-info">
+          <span>{batchMessage}</span>
+          <button className="dismiss-btn" onClick={() => setBatchMessage(null)}>
+            Dismiss
+          </button>
         </div>
       )}
 
