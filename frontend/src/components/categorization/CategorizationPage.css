@@ -1,18 +1,27 @@
 .categorization-page h1 {
-  margin-bottom: 1.25rem;
+  margin-bottom: 0;
 }
 
-.cat-grid {
+.cat-top-row {
   display: grid;
-  grid-template-columns: 280px 1fr;
+  grid-template-columns: 1fr 1fr;
   gap: 1.5rem;
   align-items: start;
 }
 
 @media (max-width: 900px) {
-  .cat-grid {
+  .cat-top-row {
     grid-template-columns: 1fr;
   }
+}
+
+.cat-pie-section {
+  min-width: 0;
+}
+
+.cat-sankey-section {
+  min-width: 0;
+  overflow: hidden;
 }
 
 .cat-section {
@@ -20,6 +29,7 @@
   border: 1px solid var(--border);
   border-radius: var(--radius);
   padding: 1rem 1.25rem;
+  margin-bottom: 1.5rem;
 }
 
 .cat-section h2 {
@@ -32,7 +42,7 @@
   justify-content: space-between;
   flex-wrap: wrap;
   gap: 0.5rem;
-  margin-bottom: 0.5rem;
+  margin-bottom: 1rem;
 }
 
 .cat-section-header h2 {

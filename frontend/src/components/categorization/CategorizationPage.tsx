@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { apiGet } from "../../api/client";
-import type { CategoryBreakdown, CategoryNode } from "../../types";
+import type { CategoryBreakdown, CategoryNode, SankeyData } from "../../types";
 import CategoryPieChart from "./CategoryPieChart";
+import CategorySankey from "./CategorySankey";
 import CategoryTree from "./CategoryTree";
 import TreeContextMenu from "./TreeContextMenu";
 import CategorySuggestions from "./CategorySuggestions";
@@ -33,10 +34,26 @@ function dateRange(tf: TimeFrame): [string, string] {
 export default function CategorizationPage() {
   const [tree, setTree] = useState<CategoryNode[]>([]);
   const [breakdown, setBreakdown] = useState<CategoryBreakdown[]>([]);
+  const [sankeyData, setSankeyData] = useState<SankeyData>({ nodes: [], links: [] });
   const [catNames, setCatNames] = useState<string[]>([]);
   const [loading, setLoading] = useState(true);
   const [ctx, setCtx] = useState<CtxState | null>(null);
   const [timeFrame, setTimeFrame] = useState<TimeFrame>("30d");
+  const sankeyRef = useRef<HTMLDivElement>(null);
+  const [sankeyWidth, setSankeyWidth] = useState(500);
+
+  useEffect(() => {
+    const el = sankeyRef.current;
+    if (!el) return;
+    const ro = new ResizeObserver((entries) => {
+      for (const entry of entries) {
+        setSankeyWidth(Math.floor(entry.contentRect.width) - 32);
+      }
+    });
+    ro.observe(el);
+    setSankeyWidth(el.clientWidth - 32);
+    return () => ro.disconnect();
+  }, []);
 
   const loadData = useCallback(() => {
     const [s, e] = dateRange(timeFrame);
@@ -46,10 +63,12 @@ export default function CategorizationPage() {
       apiGet<CategoryBreakdown[]>(
         `/analytics/category-breakdown?start=${s}&end=${e}`,
       ),
+      apiGet<SankeyData>(`/analytics/category-flow?start=${s}&end=${e}`),
       apiGet<string[]>("/categories/names"),
-    ]).then(([t, bd, names]) => {
+    ]).then(([t, bd, flow, names]) => {
       setTree(t);
       setBreakdown(bd);
+      setSankeyData(flow);
       setCatNames(names);
       setLoading(false);
     });
@@ -70,40 +89,45 @@ export default function CategorizationPage() {
 
   return (
     <div className="categorization-page">
-      <h1>Categorization</h1>
+      <div className="cat-section-header">
+        <h1>Categorization</h1>
+        <div className="time-frame-btns">
+          {(Object.keys(TIME_LABELS) as TimeFrame[]).map((tf) => (
+            <button
+              key={tf}
+              className={`tf-btn${timeFrame === tf ? " active" : ""}`}
+              onClick={() => setTimeFrame(tf)}
+            >
+              {TIME_LABELS[tf]}
+            </button>
+          ))}
+        </div>
+      </div>
 
-      <div className="cat-grid">
-        <section className="cat-section">
-          <div className="cat-section-header">
-            <h2>Category Breakdown</h2>
-            <div className="time-frame-btns">
-              {(Object.keys(TIME_LABELS) as TimeFrame[]).map((tf) => (
-                <button
-                  key={tf}
-                  className={`tf-btn${timeFrame === tf ? " active" : ""}`}
-                  onClick={() => setTimeFrame(tf)}
-                >
-                  {TIME_LABELS[tf]}
-                </button>
-              ))}
-            </div>
-          </div>
+      <div className="cat-top-row">
+        <section className="cat-section cat-pie-section">
+          <h2>Spending Breakdown</h2>
           <CategoryPieChart data={breakdown} />
         </section>
 
-        <section className="cat-section">
-          <h2>Category Tree</h2>
-          <p className="tree-hint">
-            Click to toggle active/inactive. Right-click to add, rename, or
-            remove.
-          </p>
-          <CategoryTree
-            tree={tree}
-            onRefresh={loadData}
-            onContextMenu={handleContextMenu}
-          />
+        <section className="cat-section cat-sankey-section" ref={sankeyRef}>
+          <h2>Category Flow</h2>
+          <CategorySankey data={sankeyData} width={sankeyWidth} />
         </section>
       </div>
+
+      <section className="cat-section">
+        <h2>Category Tree</h2>
+        <p className="tree-hint">
+          Click to toggle active/inactive. Right-click to add, rename, or
+          remove.
+        </p>
+        <CategoryTree
+          tree={tree}
+          onRefresh={loadData}
+          onContextMenu={handleContextMenu}
+        />
+      </section>
 
       <CategorySuggestions onRefresh={loadData} />
 

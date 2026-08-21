@@ -41,6 +41,81 @@ def category_breakdown(
     return df.to_dict(orient="records")
 
 
+@router.get("/category-flow")
+def category_flow(
+    start: str = Query(..., description="ISO date YYYY-MM-DD"),
+    end: str = Query(..., description="ISO date YYYY-MM-DD"),
+) -> dict:
+    """Sankey data: nodes and links for category hierarchy spending flow."""
+    from hungryhungry import categories as cat_mod
+
+    with db_setup.get_connection() as conn:
+        rows = conn.execute(
+            "SELECT llm_category, SUM(amount) AS total FROM active_transactions "
+            "WHERE date BETWEEN ? AND ? AND amount > 0 AND llm_category IS NOT NULL "
+            "GROUP BY llm_category",
+            (start, end),
+        ).fetchall()
+
+        cats = conn.execute(
+            "SELECT c.name, p.name AS parent_name FROM categories c "
+            "LEFT JOIN categories p ON c.parent_id = p.id "
+            "WHERE c.is_active = 1"
+        ).fetchall()
+
+    spend = {r["llm_category"]: r["total"] for r in rows}
+    parent_of = {c["name"]: c["parent_name"] for c in cats}
+    root = "All Spending (Other By Default)"
+    top_levels = {c["name"] for c in cats if c["parent_name"] == root}
+
+    def top_ancestor(name: str) -> str | None:
+        cur = name
+        while cur and parent_of.get(cur) and parent_of[cur] != root:
+            cur = parent_of[cur]
+        return cur if cur in top_levels else None
+
+    nodes: list[dict] = [{"name": "Total Spending"}]
+    idx: dict[str, int] = {"Total Spending": 0}
+    links: list[dict] = []
+
+    top_totals: dict[str, float] = {}
+    child_totals: dict[tuple[str, str], float] = {}
+
+    for cat, amt in spend.items():
+        top = top_ancestor(cat)
+        if top is None:
+            if cat == root:
+                continue
+            top = cat
+        top_totals[top] = top_totals.get(top, 0) + amt
+        if cat != top:
+            cur = cat
+            while parent_of.get(cur) and parent_of[cur] != top:
+                cur = parent_of[cur]
+            child_totals[(top, cur)] = child_totals.get((top, cur), 0) + amt
+
+    for top, total in sorted(top_totals.items(), key=lambda x: -x[1]):
+        if total < 0.01:
+            continue
+        if top not in idx:
+            idx[top] = len(nodes)
+            nodes.append({"name": top})
+        links.append({"source": 0, "target": idx[top], "value": round(total, 2)})
+
+    for (top, child), amt in sorted(child_totals.items(), key=lambda x: -x[1]):
+        if amt < 0.01:
+            continue
+        if child not in idx:
+            idx[child] = len(nodes)
+            nodes.append({"name": child})
+        if top not in idx:
+            idx[top] = len(nodes)
+            nodes.append({"name": top})
+        links.append({"source": idx[top], "target": idx[child], "value": round(amt, 2)})
+
+    return {"nodes": nodes, "links": links}
+
+
 @router.get("/balance-history")
 def balance_history(days: int = Query(90, ge=1, le=365)) -> list[dict]:
     df = analytics.get_balance_history(days=days)

@@ -109,6 +109,11 @@ export interface Institution {
   account_count: number;
 }
 
+export interface SankeyData {
+  nodes: { name: string }[];
+  links: { source: number; target: number; value: number }[];
+}
+
 export interface MerchantRule {
   id: number;
   merchant_name: string;
