@@ -361,6 +361,37 @@ def reactivate_category(category_id: int) -> dict:
     return {"reverted": reverted, "skipped": skipped, "cascaded_children": cascaded_count}
 
 
+def rename_category(category_id: int, new_name: str) -> dict:
+    new_name = new_name.strip()
+    if not new_name:
+        raise ValueError("Category name cannot be empty")
+
+    with db_setup.get_connection() as conn:
+        row = conn.execute(
+            "SELECT id, name FROM categories WHERE id = ?", (category_id,)
+        ).fetchone()
+        if row is None:
+            raise ValueError(f"No category with id={category_id}")
+        old_name = row["name"]
+        if old_name == new_name:
+            return {"renamed": False, "name": old_name}
+
+        if conn.execute("SELECT 1 FROM categories WHERE name = ?", (new_name,)).fetchone():
+            raise ValueError(f'"{new_name}" already exists')
+
+        conn.execute(
+            "UPDATE categories SET name = ? WHERE id = ?", (new_name, category_id)
+        )
+        for table, column in _REASSIGNABLE_TABLES.items():
+            conn.execute(
+                f"UPDATE {table} SET {column} = ? WHERE {column} = ?",
+                (new_name, old_name),
+            )
+        conn.commit()
+
+    return {"renamed": True, "old_name": old_name, "new_name": new_name}
+
+
 def list_merchant_rules() -> list[dict]:
     with db_setup.get_connection() as conn:
         rows = conn.execute(
@@ -370,9 +401,10 @@ def list_merchant_rules() -> list[dict]:
 
 
 def set_merchant_category(merchant_name: str, category: str) -> int:
-    """Persists a merchant -> category rule and applies it to every
-    existing transaction from that merchant right now (normalized match -
-    see find_matching_transaction_ids). Returns the number updated."""
+    """Persists a merchant -> category rule and applies it retroactively
+    to every existing transaction from that merchant that does NOT have a
+    matched receipt (receipt items provide per-item categorization that
+    takes priority). Returns the number updated."""
     now = dt.datetime.now().isoformat()
     with db_setup.get_connection() as conn:
         conn.execute(
@@ -383,13 +415,21 @@ def set_merchant_category(merchant_name: str, category: str) -> int:
             (merchant_name, category, now),
         )
         ids = find_matching_transaction_ids(conn, merchant_name)
+        updated = 0
         for txn_id in ids:
+            row = conn.execute(
+                "SELECT matched_receipt_id FROM transactions WHERE id = ?",
+                (txn_id,),
+            ).fetchone()
+            if row and row["matched_receipt_id"] is not None:
+                continue
             conn.execute(
                 "UPDATE transactions SET llm_category = ?, updated_at = ? WHERE id = ?",
                 (category, now, txn_id),
             )
+            updated += 1
         conn.commit()
-        return len(ids)
+        return updated
 
 
 def remove_merchant_rule(rule_id: int) -> None:

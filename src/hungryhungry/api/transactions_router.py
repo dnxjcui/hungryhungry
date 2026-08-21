@@ -17,22 +17,24 @@ def list_transactions(
     limit: int = Query(200, ge=1, le=1000),
 ) -> list[dict]:
     with db_setup.get_connection() as conn:
+        cols = ("id, date, raw_name, llm_normalized_merchant, amount, "
+                "llm_category, matched_receipt_id")
         if category is None:
             rows = conn.execute(
-                "SELECT id, date, raw_name, llm_normalized_merchant, amount, llm_category "
+                f"SELECT {cols} "
                 "FROM active_transactions WHERE amount > 0 ORDER BY date DESC LIMIT ?",
                 (limit,),
             ).fetchall()
         elif category == "Uncategorized":
             rows = conn.execute(
-                "SELECT id, date, raw_name, llm_normalized_merchant, amount, llm_category "
+                f"SELECT {cols} "
                 "FROM active_transactions WHERE amount > 0 AND llm_category IS NULL "
                 "ORDER BY date DESC LIMIT ?",
                 (limit,),
             ).fetchall()
         else:
             rows = conn.execute(
-                "SELECT id, date, raw_name, llm_normalized_merchant, amount, llm_category "
+                f"SELECT {cols} "
                 "FROM active_transactions WHERE amount > 0 AND llm_category = ? "
                 "ORDER BY date DESC LIMIT ?",
                 (category, limit),

@@ -325,3 +325,21 @@ real use, both reported with a screenshot:
   aligned, with a real ▶/▼ button in the last column per row that expands
   the itemized breakdown (plus Remove/Reprocess/Restore) directly beneath
   that specific row, tracked in `st.session_state`.
+
+## 2026-08-20 — Mixed Category system
+
+When a receipt has items spanning multiple categories (e.g. buying a cooking
+knife and a towel at IKEA), the matched transaction's `llm_category` is set
+to "Mixed Category". The per-category spending breakdown uses the itemized
+receipt data (per-item categories from `receipt_items`), not the transaction's
+label — so the pie chart / category totals are accurate even though the
+transaction itself shows "Mixed Category".
+
+Merchant rules override everything for receipt-less transactions — if the user
+sets IKEA → "Other", every IKEA transaction without a receipt is now "Other".
+But receipt-matched transactions are skipped by `set_merchant_category()` since
+their per-item categories are authoritative.
+
+Receipt-matched transactions show a read-only category label in the transaction
+browser (italic, no dropdown) since their categorization comes from the receipt
+items, not the merchant rule.

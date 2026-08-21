@@ -1,4 +1,4 @@
-import { PieChart, Pie, Cell, Tooltip, ResponsiveContainer } from "recharts";
+import { PieChart, Pie, Cell, Tooltip, Legend, ResponsiveContainer } from "recharts";
 import type { CategoryBreakdown } from "../../types";
 
 const COLORS = [
@@ -20,16 +20,16 @@ export default function CategoryPieChart({ data }: Props) {
     return <p className="text-muted">No spend data for this period.</p>;
 
   return (
-    <ResponsiveContainer width="100%" height={300}>
+    <ResponsiveContainer width="100%" height={340}>
       <PieChart>
         <Pie
           data={data}
           dataKey="amount"
           nameKey="category"
           cx="50%"
-          cy="50%"
-          innerRadius={60}
-          outerRadius={110}
+          cy="45%"
+          innerRadius={45}
+          outerRadius={95}
           paddingAngle={2}
           stroke="none"
         >
@@ -45,6 +45,11 @@ export default function CategoryPieChart({ data }: Props) {
             color: "var(--text-primary)",
           }}
           formatter={(v: number) => [fmt(v), "Spend"]}
+        />
+        <Legend
+          verticalAlign="bottom"
+          iconSize={8}
+          wrapperStyle={{ fontSize: "0.7rem", color: "var(--text-muted)" }}
         />
       </PieChart>
     </ResponsiveContainer>

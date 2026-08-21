@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { apiPost } from "../../api/client";
 import "./CategorySuggestions.css";
 
@@ -19,11 +19,19 @@ export default function CategorySuggestions({ onRefresh }: Props) {
 
   const fetchSuggestions = async () => {
     setLoading(true);
-    const data = await apiPost<Suggestion[]>("/categories/suggest");
-    setSuggestions(data);
+    try {
+      const data = await apiPost<Suggestion[]>("/categories/suggest");
+      setSuggestions(data);
+    } catch {
+      setSuggestions([]);
+    }
     setLoading(false);
     setFetched(true);
   };
+
+  useEffect(() => {
+    fetchSuggestions();
+  }, []);
 
   const accept = async (s: Suggestion) => {
     if (s.children.length > 0) {
@@ -50,7 +58,7 @@ export default function CategorySuggestions({ onRefresh }: Props) {
           onClick={fetchSuggestions}
           disabled={loading}
         >
-          {loading ? "Analyzing..." : fetched ? "Refresh Suggestions" : "Get Suggestions"}
+          {loading ? "Analyzing..." : "Refresh Suggestions"}
         </button>
       </div>
 

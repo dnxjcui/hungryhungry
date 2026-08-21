@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { apiGet } from "../../api/client";
+import { apiGet, apiPost } from "../../api/client";
 import type { Transaction } from "../../types";
 import "./TransactionBrowser.css";
 
@@ -9,24 +9,42 @@ function fmt(n: number): string {
 
 interface Props {
   categories: string[];
+  onRefresh: () => void;
 }
 
-export default function TransactionBrowser({ categories }: Props) {
-  const [category, setCategory] = useState("All");
+export default function TransactionBrowser({ categories, onRefresh }: Props) {
+  const [filter, setFilter] = useState("All");
   const [rows, setRows] = useState<Transaction[]>([]);
   const [loading, setLoading] = useState(false);
 
-  useEffect(() => {
+  const loadTxns = () => {
     setLoading(true);
     const q =
-      category === "All"
+      filter === "All"
         ? "/transactions"
-        : `/transactions?category=${encodeURIComponent(category)}`;
+        : `/transactions?category=${encodeURIComponent(filter)}`;
     apiGet<Transaction[]>(q).then((data) => {
       setRows(data);
       setLoading(false);
     });
-  }, [category]);
+  };
+
+  useEffect(() => {
+    loadTxns();
+  }, [filter]);
+
+  const handleCategoryChange = async (
+    txn: Transaction,
+    newCategory: string,
+  ) => {
+    const merchant = txn.llm_normalized_merchant ?? txn.raw_name;
+    await apiPost("/merchant-rules", {
+      merchant_name: merchant,
+      category: newCategory,
+    });
+    loadTxns();
+    onRefresh();
+  };
 
   return (
     <section className="txn-browser">
@@ -34,8 +52,8 @@ export default function TransactionBrowser({ categories }: Props) {
         <h2>Transactions</h2>
         <select
           className="cat-select"
-          value={category}
-          onChange={(e) => setCategory(e.target.value)}
+          value={filter}
+          onChange={(e) => setFilter(e.target.value)}
         >
           <option value="All">All</option>
           {categories.map((c) => (
@@ -43,6 +61,7 @@ export default function TransactionBrowser({ categories }: Props) {
               {c}
             </option>
           ))}
+          <option value="Mixed Category">Mixed Category</option>
           <option value="Uncategorized">Uncategorized</option>
         </select>
       </div>
@@ -68,7 +87,33 @@ export default function TransactionBrowser({ categories }: Props) {
                   <td className="text-muted">{r.date}</td>
                   <td>{r.llm_normalized_merchant ?? r.raw_name}</td>
                   <td className="right">{fmt(r.amount)}</td>
-                  <td className="text-muted">{r.llm_category ?? "—"}</td>
+                  <td>
+                    {r.matched_receipt_id ? (
+                      <span
+                        className="cat-cell-receipt"
+                        title="Category set by receipt items"
+                      >
+                        {r.llm_category ?? "—"}
+                      </span>
+                    ) : (
+                      <select
+                        className="cat-cell-select"
+                        value={r.llm_category ?? ""}
+                        onChange={(e) =>
+                          handleCategoryChange(r, e.target.value)
+                        }
+                      >
+                        <option value="" disabled>
+                          —
+                        </option>
+                        {categories.map((c) => (
+                          <option key={c} value={c}>
+                            {c}
+                          </option>
+                        ))}
+                      </select>
+                    )}
+                  </td>
                 </tr>
               ))}
             </tbody>

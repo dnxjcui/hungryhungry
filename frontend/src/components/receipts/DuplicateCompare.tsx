@@ -7,15 +7,34 @@ interface DuplicatePair {
   date: string | null;
   llm_merchant_name: string | null;
   llm_receipt_total: number | null;
+  uploaded_at: string | null;
   original_id: number;
   original_date: string | null;
   original_merchant: string | null;
   original_total: number | null;
+  original_uploaded_at: string | null;
 }
 
 function fmt(n: number | null): string {
   if (n == null) return "--";
   return n.toLocaleString("en-US", { style: "currency", currency: "USD" });
+}
+
+function fmtDate(d: string | null): string {
+  if (!d) return "--";
+  return d.slice(0, 10);
+}
+
+function fmtUpload(d: string | null): string {
+  if (!d) return "";
+  const date = new Date(d.replace(" ", "T"));
+  if (isNaN(date.getTime())) return d;
+  return date.toLocaleString("en-US", {
+    month: "short",
+    day: "numeric",
+    hour: "numeric",
+    minute: "2-digit",
+  });
 }
 
 interface Props {
@@ -87,9 +106,16 @@ export default function DuplicateCompare({ duplicates, onRefresh }: Props) {
             />
           </div>
           <div className="dup-info">
-            <div>{pair.llm_merchant_name ?? "Unknown"}</div>
-            <div className="text-muted">{pair.date ?? "--"}</div>
+            <div className="dup-merchant">
+              {pair.llm_merchant_name ?? "Unknown"}
+            </div>
+            <div className="dup-date">
+              {fmtDate(pair.date)}
+            </div>
             <div className="dup-total">{fmt(pair.llm_receipt_total)}</div>
+            <div className="dup-upload">
+              Uploaded {fmtUpload(pair.uploaded_at)}
+            </div>
           </div>
         </div>
 
@@ -103,9 +129,16 @@ export default function DuplicateCompare({ duplicates, onRefresh }: Props) {
             />
           </div>
           <div className="dup-info">
-            <div>{pair.original_merchant ?? "Unknown"}</div>
-            <div className="text-muted">{pair.original_date ?? "--"}</div>
+            <div className="dup-merchant">
+              {pair.original_merchant ?? "Unknown"}
+            </div>
+            <div className="dup-date">
+              {fmtDate(pair.original_date)}
+            </div>
             <div className="dup-total">{fmt(pair.original_total)}</div>
+            <div className="dup-upload">
+              Uploaded {fmtUpload(pair.original_uploaded_at)}
+            </div>
           </div>
         </div>
       </div>

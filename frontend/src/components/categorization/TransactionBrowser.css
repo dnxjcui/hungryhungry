@@ -55,6 +55,37 @@
   font-variant-numeric: tabular-nums;
 }
 
+.cat-cell-select {
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  color: var(--text-muted);
+  padding: 0.2rem 0.4rem;
+  font-size: 0.85rem;
+  font-family: var(--font-sans);
+  cursor: pointer;
+  width: 100%;
+}
+
+.cat-cell-select:hover {
+  border-color: var(--border);
+  background: var(--bg-card);
+}
+
+.cat-cell-select:focus {
+  outline: none;
+  border-color: var(--accent);
+  background: var(--bg-card);
+  color: var(--text-primary);
+}
+
+.cat-cell-receipt {
+  color: var(--text-muted);
+  font-size: 0.85rem;
+  font-style: italic;
+  cursor: default;
+}
+
 .text-muted {
   color: var(--text-muted);
 }

@@ -187,23 +187,26 @@ Respond with ONLY a JSON object of this exact shape, no markdown, no
 explanation:
 {{
   "merchant_name": "<string>",
+  "purchase_date": "<YYYY-MM-DD or null>",
   "total": <number>,
   "subtotal": <number or null>,
   "tax": <number or null>,
   "items_pass1": [{{"name": "<string>", "price": <number>, "quantity": <integer>, "category": "<string>"}}, ...],
   "items_pass2": [{{"name": "<string>", "price": <number>, "quantity": <integer>, "category": "<string>"}}, ...]
 }}
-"total" is the final amount actually paid (tax included, if the receipt
-shows one). "subtotal" is the pre-tax sum of all items as printed on the
-receipt (e.g. an "Item(s) Subtotal" or "Subtotal" line), or null if the
-receipt doesn't show one - used to sanity-check that every item was
-actually extracted, so report it whenever it's printed. "tax" is the tax
-amount printed on the receipt (e.g. on a "Tax" or "Sales Tax" line), or
-null if the receipt shows no tax. Only include actually purchased line
-items in items_pass1/items_pass2 - exclude subtotal/tax/total lines from
-those arrays (tax is reported once via the "tax" field, not as a line
-item). If a pass's text is empty or unreadable, return an empty list for
-that pass.
+"purchase_date" is the date the purchase was made (NOT a return window, NOT
+a delivery date, NOT a print date - the actual order/purchase date), in
+YYYY-MM-DD format, or null if no purchase date is visible. "total" is the
+final amount actually paid (tax included, if the receipt shows one).
+"subtotal" is the pre-tax sum of all items as printed on the receipt (e.g.
+an "Item(s) Subtotal" or "Subtotal" line), or null if the receipt doesn't
+show one - used to sanity-check that every item was actually extracted, so
+report it whenever it's printed. "tax" is the tax amount printed on the
+receipt (e.g. on a "Tax" or "Sales Tax" line), or null if the receipt shows
+no tax. Only include actually purchased line items in
+items_pass1/items_pass2 - exclude subtotal/tax/total lines from those
+arrays (tax is reported once via the "tax" field, not as a line item). If
+a pass's text is empty or unreadable, return an empty list for that pass.
 """
 
 
@@ -682,24 +685,33 @@ def parse_receipts(conn) -> tuple[int, list[str]]:
             )
 
         receipt_total = _coerce_float(response.get("total"))
-        conn.execute(
+        purchase_date = response.get("purchase_date")
+
+        update_fields = (
             "UPDATE receipts SET llm_processed=1, llm_processed_at=CURRENT_TIMESTAMP, "
             "llm_merchant_name=?, llm_receipt_total=?, llm_raw_response=?, has_discrepancy=?, "
-            "needs_review=?, updated_at=CURRENT_TIMESTAMP WHERE id=?",
-            (
-                response.get("merchant_name"),
-                receipt_total,
-                json.dumps(response),
-                has_discrepancy,
-                has_discrepancy,
-                row["id"],
-            ),
+            "needs_review=?"
         )
+        update_params: list = [
+            response.get("merchant_name"),
+            receipt_total,
+            json.dumps(response),
+            has_discrepancy,
+            has_discrepancy,
+        ]
+        if purchase_date:
+            update_fields += ", date=?, date_source='llm'"
+            update_params.append(purchase_date)
+        update_fields += ", updated_at=CURRENT_TIMESTAMP WHERE id=?"
+        update_params.append(row["id"])
+        conn.execute(update_fields, update_params)
+
+        effective_date = purchase_date or row["date"]
 
         receipt_watcher.move_to_processed(conn, row["id"], row["image_path"])
 
         duplicate_of = _check_duplicate_receipt(
-            conn, row["id"], response.get("merchant_name"), row["date"], receipt_total
+            conn, row["id"], response.get("merchant_name"), effective_date, receipt_total
         )
         if duplicate_of is not None:
             # match_status='manually_unmatched' (not 'unmatched') is what
@@ -801,24 +813,33 @@ def parse_single_receipt(conn, receipt_id: int, keep_alive: str | None = None) -
         )
 
     receipt_total = _coerce_float(response.get("total"))
-    conn.execute(
+    purchase_date = response.get("purchase_date")
+
+    update_fields = (
         "UPDATE receipts SET llm_processed=1, llm_processed_at=CURRENT_TIMESTAMP, "
         "llm_merchant_name=?, llm_receipt_total=?, llm_raw_response=?, has_discrepancy=?, "
-        "needs_review=?, updated_at=CURRENT_TIMESTAMP WHERE id=?",
-        (
-            response.get("merchant_name"),
-            receipt_total,
-            json.dumps(response),
-            has_discrepancy,
-            has_discrepancy,
-            receipt_id,
-        ),
+        "needs_review=?"
     )
+    params: list = [
+        response.get("merchant_name"),
+        receipt_total,
+        json.dumps(response),
+        has_discrepancy,
+        has_discrepancy,
+    ]
+    if purchase_date:
+        update_fields += ", date=?, date_source='llm'"
+        params.append(purchase_date)
+    update_fields += ", updated_at=CURRENT_TIMESTAMP WHERE id=?"
+    params.append(receipt_id)
+    conn.execute(update_fields, params)
+
+    effective_date = purchase_date or row["date"]
 
     receipt_watcher.move_to_processed(conn, receipt_id, row["image_path"])
 
     duplicate_of = _check_duplicate_receipt(
-        conn, receipt_id, response.get("merchant_name"), row["date"], receipt_total
+        conn, receipt_id, response.get("merchant_name"), effective_date, receipt_total
     )
     if duplicate_of is not None:
         conn.execute(

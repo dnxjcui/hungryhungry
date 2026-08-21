@@ -21,9 +21,26 @@ from hungryhungry.logging_setup import get_logger
 
 logger = get_logger(__name__)
 
+MIXED_CATEGORY = "Mixed Category"
+
 # A candidate must beat the runner-up by at least this much (on a 0-1 score)
 # to auto-link; otherwise it's ambiguous and left for manual review.
 _AMBIGUITY_MARGIN = 0.15
+
+
+def receipt_category_label(conn, receipt_id: int) -> str | None:
+    """Determines the category label for a transaction matched to a receipt.
+    Returns the single category if all items share one, 'Mixed Category' if
+    items span multiple categories, or None if no verified items exist yet."""
+    rows = conn.execute(
+        "SELECT DISTINCT category FROM receipt_items "
+        "WHERE receipt_id = ? AND include_in_totals = 1 AND category IS NOT NULL",
+        (receipt_id,),
+    ).fetchall()
+    if not rows:
+        return None
+    cats = {r["category"] for r in rows}
+    return cats.pop() if len(cats) == 1 else MIXED_CATEGORY
 
 
 def _score_candidate(receipt_total: float, receipt_merchant: str | None, txn: dict) -> float:
@@ -99,11 +116,15 @@ def match_receipt(conn, receipt_id: int) -> str:
     is_clear_winner = (best_score - runner_up_score) >= _AMBIGUITY_MARGIN
 
     if is_clear_winner and best_score >= 0.5:
-        conn.execute(
-            "UPDATE transactions SET matched_receipt_id=?, updated_at=CURRENT_TIMESTAMP "
-            "WHERE id=?",
-            (receipt_id, best_txn["id"]),
-        )
+        cat_label = receipt_category_label(conn, receipt_id)
+        update_sql = "UPDATE transactions SET matched_receipt_id=?"
+        update_params: list = [receipt_id]
+        if cat_label:
+            update_sql += ", llm_category=?"
+            update_params.append(cat_label)
+        update_sql += ", updated_at=CURRENT_TIMESTAMP WHERE id=?"
+        update_params.append(best_txn["id"])
+        conn.execute(update_sql, update_params)
         conn.execute(
             "UPDATE receipts SET match_status='matched', match_confidence=?, "
             "needs_review=0, updated_at=CURRENT_TIMESTAMP WHERE id=?",

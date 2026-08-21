@@ -43,6 +43,15 @@ def add_category_with_children(body: AddWithChildrenBody) -> dict:
     return {"added": body.name, "children": body.children}
 
 
+class RenameCategoryBody(BaseModel):
+    name: str
+
+
+@router.post("/{category_id}/rename")
+def rename(category_id: int, body: RenameCategoryBody) -> dict:
+    return categories.rename_category(category_id, body.name)
+
+
 @router.post("/{category_id}/deactivate")
 def deactivate(category_id: int) -> dict:
     return categories.deactivate_category(category_id)

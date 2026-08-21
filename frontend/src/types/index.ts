@@ -75,6 +75,7 @@ export interface Transaction {
   llm_normalized_merchant: string | null;
   amount: number;
   llm_category: string | null;
+  matched_receipt_id: number | null;
 }
 
 export interface Receipt {

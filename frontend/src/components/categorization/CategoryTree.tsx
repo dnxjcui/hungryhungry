@@ -1,17 +1,17 @@
-import React from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import { apiPost } from "../../api/client";
 import type { CategoryNode } from "../../types";
 import "./CategoryTree.css";
 
-const NODE_W = 120;
 const NODE_H = 32;
-const H_GAP = 24;
-const V_GAP = 56;
+const V_GAP = 48;
+const H_PAD = 12;
 
 interface Positioned {
   node: CategoryNode;
   x: number;
   y: number;
+  w: number;
   children: Positioned[];
 }
 
@@ -20,39 +20,74 @@ function leafCount(n: CategoryNode): number {
   return n.children.reduce((s, c) => s + leafCount(c), 0);
 }
 
-function layout(node: CategoryNode, x: number, y: number): Positioned {
+function layout(
+  node: CategoryNode,
+  x: number,
+  y: number,
+  nodeW: number,
+  hGap: number,
+): Positioned {
   if (node.children.length === 0) {
-    return { node, x, y, children: [] };
+    return { node, x, y, w: nodeW, children: [] };
   }
 
   const childPositions: Positioned[] = [];
   let cursor = x;
   for (const child of node.children) {
-    const w = leafCount(child) * (NODE_W + H_GAP) - H_GAP;
-    const childX = cursor + w / 2;
-    childPositions.push(layout(child, childX, y + V_GAP + NODE_H));
-    cursor += w + H_GAP;
+    const w = leafCount(child) * (nodeW + hGap) - hGap;
+    const childX = cursor + w / 2 - nodeW / 2;
+    childPositions.push(
+      layout(child, childX, y + V_GAP + NODE_H, nodeW, hGap),
+    );
+    cursor += w + hGap;
   }
 
-  const totalWidth = cursor - H_GAP - x;
-  const parentX = x + totalWidth / 2;
+  const totalWidth = cursor - hGap - x;
+  const parentX = x + totalWidth / 2 - nodeW / 2;
 
-  return { node, x: parentX, y, children: childPositions };
+  return { node, x: parentX, y, w: nodeW, children: childPositions };
 }
 
-function layoutForest(roots: CategoryNode[]): {
+function layoutForest(
+  roots: CategoryNode[],
+  containerWidth: number,
+): {
   positions: Positioned[];
   width: number;
   height: number;
 } {
+  const totalLeaves = roots.reduce((s, r) => s + leafCount(r), 0);
+
+  const maxNodeW = 120;
+  const minNodeW = 60;
+  const minHGap = 8;
+
+  let nodeW = maxNodeW;
+  let hGap = 16;
+
+  const needed = totalLeaves * (nodeW + hGap) - hGap;
+  if (needed > containerWidth && containerWidth > 0) {
+    nodeW = Math.max(
+      minNodeW,
+      (containerWidth + hGap) / totalLeaves - hGap,
+    );
+    const stillNeeded = totalLeaves * (nodeW + hGap) - hGap;
+    if (stillNeeded > containerWidth) {
+      hGap = Math.max(
+        minHGap,
+        (containerWidth - totalLeaves * nodeW) / Math.max(totalLeaves - 1, 1),
+      );
+    }
+  }
+
   const positions: Positioned[] = [];
   let cursor = 0;
 
   for (const root of roots) {
-    const w = leafCount(root) * (NODE_W + H_GAP) - H_GAP;
-    const rootX = cursor + w / 2;
-    positions.push(layout(root, rootX, 0));
-    cursor += w + H_GAP;
+    const w = leafCount(root) * (nodeW + hGap) - hGap;
+    const rootX = cursor + w / 2 - nodeW / 2;
+    positions.push(layout(root, rootX, 0, nodeW, hGap));
+    cursor += w + hGap;
   }
 
   function maxDepth(p: Positioned): number {
@@ -60,7 +95,7 @@ function layoutForest(roots: CategoryNode[]): {
     return Math.max(...p.children.map(maxDepth));
   }
 
-  const totalWidth = cursor - H_GAP;
+  const totalWidth = cursor - hGap;
   const totalHeight =
     positions.length > 0
       ? Math.max(...positions.map(maxDepth)) + NODE_H + 16
@@ -72,26 +107,61 @@ function layoutForest(roots: CategoryNode[]): {
 interface Props {
   tree: CategoryNode[];
   onRefresh: () => void;
+  onContextMenu?: (
+    e: React.MouseEvent,
+    node: CategoryNode,
+  ) => void;
 }
 
-export default function CategoryTree({ tree, onRefresh }: Props) {
-  const { positions, width, height } = layoutForest(tree);
+export default function CategoryTree({
+  tree,
+  onRefresh,
+  onContextMenu,
+}: Props) {
+  const wrapperRef = useRef<HTMLDivElement>(null);
+  const [containerWidth, setContainerWidth] = useState(800);
 
-  const handleClick = async (node: CategoryNode) => {
-    if (node.name === "Other") return;
-    const endpoint = node.is_active
-      ? `/categories/${node.id}/deactivate`
-      : `/categories/${node.id}/reactivate`;
-    await apiPost(endpoint);
-    onRefresh();
-  };
+  useEffect(() => {
+    const el = wrapperRef.current;
+    if (!el) return;
+    const ro = new ResizeObserver((entries) => {
+      for (const entry of entries) {
+        setContainerWidth(entry.contentRect.width);
+      }
+    });
+    ro.observe(el);
+    setContainerWidth(el.clientWidth);
+    return () => ro.disconnect();
+  }, []);
+
+  const { positions, width, height } = layoutForest(tree, containerWidth);
+
+  const handleClick = useCallback(
+    async (node: CategoryNode) => {
+      if (node.name === "Other") return;
+      const endpoint = node.is_active
+        ? `/categories/${node.id}/deactivate`
+        : `/categories/${node.id}/reactivate`;
+      await apiPost(endpoint);
+      onRefresh();
+    },
+    [onRefresh],
+  );
+
+  const handleContextMenu = useCallback(
+    (e: React.MouseEvent, node: CategoryNode) => {
+      e.preventDefault();
+      onContextMenu?.(e, node);
+    },
+    [onContextMenu],
+  );
 
   function renderLines(pos: Positioned): React.ReactElement[] {
     const lines: React.ReactElement[] = [];
     for (const child of pos.children) {
-      const x1 = pos.x + NODE_W / 2;
+      const x1 = pos.x + pos.w / 2;
       const y1 = pos.y + NODE_H;
-      const x2 = child.x + NODE_W / 2;
+      const x2 = child.x + child.w / 2;
       const y2 = child.y;
       const midY = y1 + (y2 - y1) / 2;
       lines.push(
@@ -99,7 +169,7 @@ export default function CategoryTree({ tree, onRefresh }: Props) {
           key={`${pos.node.id}-${child.node.id}`}
           d={`M${x1},${y1} L${x1},${midY} L${x2},${midY} L${x2},${y2}`}
           className="tree-line"
-        />
+        />,
       );
       lines.push(...renderLines(child));
     }
@@ -117,29 +187,27 @@ export default function CategoryTree({ tree, onRefresh }: Props) {
       .filter(Boolean)
       .join(" ");
 
+    const fontSize = Math.max(9, Math.min(11, pos.w * 0.09));
+
     nodes.push(
       <g
         key={pos.node.id}
         onClick={() => handleClick(pos.node)}
+        onContextMenu={(e) => handleContextMenu(e, pos.node)}
         className={cls}
         style={{ cursor: isOther ? "default" : "pointer" }}
       >
-        <rect
-          x={pos.x}
-          y={pos.y}
-          width={NODE_W}
-          height={NODE_H}
-          rx={6}
-        />
+        <rect x={pos.x} y={pos.y} width={pos.w} height={NODE_H} rx={6} />
         <text
-          x={pos.x + NODE_W / 2}
+          x={pos.x + pos.w / 2}
           y={pos.y + NODE_H / 2}
           dominantBaseline="central"
           textAnchor="middle"
+          style={{ fontSize: `${fontSize}px` }}
         >
           {pos.node.name}
         </text>
-      </g>
+      </g>,
     );
     for (const child of pos.children) {
       nodes.push(...renderNodes(child));
@@ -147,16 +215,16 @@ export default function CategoryTree({ tree, onRefresh }: Props) {
     return nodes;
   }
 
-  const svgW = Math.max(width + NODE_W, 300);
+  const svgW = Math.max(width, 100);
   const svgH = height + 16;
-  const padX = NODE_W / 2 + 8;
 
   return (
-    <div className="category-tree-wrapper">
+    <div className="category-tree-wrapper" ref={wrapperRef}>
       <svg
-        width={svgW + padX * 2}
-        height={svgH + 16}
-        viewBox={`${-padX} -8 ${svgW + padX * 2} ${svgH + 16}`}
+        width="100%"
+        viewBox={`-${H_PAD} -8 ${svgW + H_PAD * 2} ${svgH + 8}`}
+        preserveAspectRatio="xMidYMin meet"
+        style={{ maxHeight: `${svgH + 8}px` }}
       >
         {positions.flatMap(renderLines)}
         {positions.flatMap(renderNodes)}

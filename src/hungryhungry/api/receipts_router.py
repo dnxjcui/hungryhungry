@@ -12,6 +12,7 @@ from pydantic import BaseModel
 from PIL import Image
 
 from hungryhungry import config, matching, receipt_watcher
+from hungryhungry.matching import receipt_category_label
 from hungryhungry.db import db_setup
 from hungryhungry.logging_setup import get_logger
 
@@ -208,10 +209,15 @@ def ambiguous_receipts() -> list[dict]:
 @router.post("/{receipt_id}/link/{txn_id}")
 def link_receipt(receipt_id: int, txn_id: int) -> dict:
     with db_setup.get_connection() as conn:
-        conn.execute(
-            "UPDATE transactions SET matched_receipt_id=?, updated_at=CURRENT_TIMESTAMP WHERE id=?",
-            (receipt_id, txn_id),
-        )
+        cat_label = receipt_category_label(conn, receipt_id)
+        update_sql = "UPDATE transactions SET matched_receipt_id=?"
+        params: list = [receipt_id]
+        if cat_label:
+            update_sql += ", llm_category=?"
+            params.append(cat_label)
+        update_sql += ", updated_at=CURRENT_TIMESTAMP WHERE id=?"
+        params.append(txn_id)
+        conn.execute(update_sql, params)
         conn.execute(
             "UPDATE receipts SET match_status='matched', needs_review=0, "
             "updated_at=CURRENT_TIMESTAMP WHERE id=?",
@@ -238,10 +244,11 @@ def duplicate_receipts() -> list[dict]:
     with db_setup.get_connection() as conn:
         rows = conn.execute(
             "SELECT r.id, r.date, r.llm_merchant_name, r.llm_receipt_total, "
-            "r.image_path, "
+            "r.image_path, r.uploaded_at, "
             "orig.id AS original_id, orig.date AS original_date, "
             "orig.llm_merchant_name AS original_merchant, "
-            "orig.llm_receipt_total AS original_total, orig.image_path AS original_image_path "
+            "orig.llm_receipt_total AS original_total, orig.image_path AS original_image_path, "
+            "orig.uploaded_at AS original_uploaded_at "
             "FROM receipts r JOIN receipts orig ON orig.id = r.duplicate_of_receipt_id "
             "WHERE r.duplicate_of_receipt_id IS NOT NULL AND r.needs_review = 1 "
             "AND r.is_removed = 0 ORDER BY r.date DESC"
@@ -253,7 +260,8 @@ def duplicate_receipts() -> list[dict]:
 def confirm_duplicate(receipt_id: int) -> dict:
     with db_setup.get_connection() as conn:
         conn.execute(
-            "UPDATE receipts SET needs_review=0, updated_at=CURRENT_TIMESTAMP WHERE id=?",
+            "UPDATE receipts SET needs_review=0, is_removed=1, "
+            "updated_at=CURRENT_TIMESTAMP WHERE id=?",
             (receipt_id,),
         )
         conn.commit()

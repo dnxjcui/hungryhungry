@@ -74,9 +74,24 @@
   font-size: 0.9rem;
 }
 
+.dup-merchant {
+  font-weight: 600;
+}
+
+.dup-date {
+  color: var(--text-muted);
+  font-size: 0.85rem;
+}
+
 .dup-total {
   font-size: 1.1rem;
   font-weight: 600;
+  margin-top: 0.25rem;
+}
+
+.dup-upload {
+  font-size: 0.75rem;
+  color: var(--text-dimmed);
   margin-top: 0.25rem;
 }
 

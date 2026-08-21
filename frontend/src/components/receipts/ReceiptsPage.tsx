@@ -25,10 +25,12 @@ interface DuplicatePair {
   date: string | null;
   llm_merchant_name: string | null;
   llm_receipt_total: number | null;
+  uploaded_at: string | null;
   original_id: number;
   original_date: string | null;
   original_merchant: string | null;
   original_total: number | null;
+  original_uploaded_at: string | null;
 }
 
 function fmt(n: number | null): string {
