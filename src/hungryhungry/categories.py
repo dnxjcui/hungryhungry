@@ -525,6 +525,23 @@ def delete_category(category_id: int) -> dict:
             (parent_id, category_id),
         )
 
+        deact_ids = [
+            r["id"] for r in conn.execute(
+                "SELECT id FROM category_deactivations WHERE category_id = ?",
+                (category_id,),
+            ).fetchall()
+        ]
+        if deact_ids:
+            ph = ",".join("?" * len(deact_ids))
+            conn.execute(
+                f"DELETE FROM category_deactivation_rows WHERE deactivation_id IN ({ph})",
+                deact_ids,
+            )
+            conn.execute(
+                f"DELETE FROM category_deactivations WHERE id IN ({ph})",
+                deact_ids,
+            )
+
         conn.execute("DELETE FROM categories WHERE id = ?", (category_id,))
         conn.commit()
 

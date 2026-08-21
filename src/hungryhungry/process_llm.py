@@ -238,6 +238,14 @@ many there are. Read the entire text before responding; do not stop early
 or summarize/collapse multiple items into one just because a receipt is
 long. Missing an item is a real bug that silently under-counts the user's
 spending - when in doubt, include a line rather than drop it.
+
+IMPORTANT - only extract ACTUAL PURCHASED PRODUCTS. Do NOT include any of
+the following as line items: shipping addresses, billing addresses, order
+numbers, tracking numbers, delivery instructions, subtotal lines, total
+lines, tax lines, payment method info, seller info, or any other metadata
+that is not a product the customer bought. A line with a dollar amount
+next to it is NOT automatically a purchased item - the subtotal line has
+a dollar amount too, but it is metadata, not a product.
 {completeness_warning}
 IMPORTANT - item prices must always be the PRE-TAX price printed next to
 each item (the sticker/menu price), in BOTH passes, even if the receipt's
