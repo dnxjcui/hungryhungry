@@ -62,6 +62,15 @@ def delete_category(category_id: int) -> dict:
     return categories.delete_category(category_id)
 
 
+class ReparentBody(BaseModel):
+    new_parent_id: int
+
+
+@router.post("/{category_id}/reparent")
+def reparent(category_id: int, body: ReparentBody) -> dict:
+    return categories.reparent_category(category_id, body.new_parent_id)
+
+
 @router.post("/{category_id}/reactivate")
 def reactivate(category_id: int) -> dict:
     return categories.reactivate_category(category_id)

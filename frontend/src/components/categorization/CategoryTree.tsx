@@ -107,6 +107,24 @@ function layoutForest(
   return { positions, width: totalWidth, height: totalHeight };
 }
 
+function collectDescendantIds(node: CategoryNode): Set<number> {
+  const ids = new Set<number>();
+  for (const child of node.children) {
+    ids.add(child.id);
+    for (const id of collectDescendantIds(child)) ids.add(id);
+  }
+  return ids;
+}
+
+function findNode(roots: CategoryNode[], id: number): CategoryNode | undefined {
+  for (const r of roots) {
+    if (r.id === id) return r;
+    const found = findNode(r.children, id);
+    if (found) return found;
+  }
+  return undefined;
+}
+
 interface Props {
   tree: CategoryNode[];
   onRefresh: () => void;
@@ -123,6 +141,10 @@ export default function CategoryTree({
 }: Props) {
   const wrapperRef = useRef<HTMLDivElement>(null);
   const [containerWidth, setContainerWidth] = useState(800);
+  const [dragId, setDragId] = useState<number | null>(null);
+  const [dropTargetId, setDropTargetId] = useState<number | null>(null);
+  const dragStartPos = useRef<{ x: number; y: number } | null>(null);
+  const didDrag = useRef(false);
 
   useEffect(() => {
     const el = wrapperRef.current;
@@ -141,6 +163,7 @@ export default function CategoryTree({
 
   const handleClick = useCallback(
     async (node: CategoryNode) => {
+      if (didDrag.current) return;
       if (ROOT_NAMES.has(node.name)) return;
       const endpoint = node.is_active
         ? `/categories/${node.id}/deactivate`
@@ -157,6 +180,76 @@ export default function CategoryTree({
       onContextMenu?.(e, node);
     },
     [onContextMenu],
+  );
+
+  const handleMouseDown = useCallback(
+    (e: React.MouseEvent, node: CategoryNode) => {
+      if (e.button !== 0) return;
+      if (ROOT_NAMES.has(node.name)) return;
+      dragStartPos.current = { x: e.clientX, y: e.clientY };
+      didDrag.current = false;
+
+      const onMove = (me: MouseEvent) => {
+        if (!dragStartPos.current) return;
+        const dx = me.clientX - dragStartPos.current.x;
+        const dy = me.clientY - dragStartPos.current.y;
+        if (Math.abs(dx) > 5 || Math.abs(dy) > 5) {
+          if (!didDrag.current) {
+            didDrag.current = true;
+            setDragId(node.id);
+          }
+        }
+      };
+
+      const onUp = () => {
+        document.removeEventListener("mousemove", onMove);
+        document.removeEventListener("mouseup", onUp);
+        dragStartPos.current = null;
+        setDragId(null);
+        setDropTargetId(null);
+      };
+
+      document.addEventListener("mousemove", onMove);
+      document.addEventListener("mouseup", onUp);
+    },
+    [],
+  );
+
+  const handleMouseEnter = useCallback(
+    (nodeId: number) => {
+      if (dragId === null || dragId === nodeId) return;
+      const dragNode = findNode(tree, dragId);
+      if (dragNode) {
+        const descendants = collectDescendantIds(dragNode);
+        if (descendants.has(nodeId)) return;
+      }
+      setDropTargetId(nodeId);
+    },
+    [dragId, tree],
+  );
+
+  const handleMouseLeave = useCallback(
+    (nodeId: number) => {
+      if (dropTargetId === nodeId) setDropTargetId(null);
+    },
+    [dropTargetId],
+  );
+
+  const handleMouseUp = useCallback(
+    async (nodeId: number) => {
+      if (dragId === null || !didDrag.current) return;
+      if (nodeId !== dragId && dropTargetId === nodeId) {
+        try {
+          await apiPost(`/categories/${dragId}/reparent`, {
+            new_parent_id: nodeId,
+          });
+          onRefresh();
+        } catch {
+          // backend validates and returns an error — silently ignore here
+        }
+      }
+    },
+    [dragId, dropTargetId, onRefresh],
   );
 
   function renderLines(pos: Positioned): React.ReactElement[] {
@@ -182,23 +275,35 @@ export default function CategoryTree({
   function renderNodes(pos: Positioned): React.ReactElement[] {
     const nodes: React.ReactElement[] = [];
     const isRoot = ROOT_NAMES.has(pos.node.name);
+    const isDragSource = dragId === pos.node.id;
+    const isDropTarget = dropTargetId === pos.node.id;
     const cls = [
       "tree-node",
       pos.node.is_active ? "active" : "inactive",
       isRoot ? "root" : "",
+      isDragSource ? "dragging" : "",
+      isDropTarget ? "drop-target" : "",
     ]
       .filter(Boolean)
       .join(" ");
 
     const fontSize = Math.max(9, Math.min(11, pos.w * 0.09));
 
+    let cursor = "pointer";
+    if (isRoot) cursor = "default";
+    else if (dragId !== null) cursor = "grabbing";
+
     nodes.push(
       <g
         key={pos.node.id}
         onClick={() => handleClick(pos.node)}
         onContextMenu={(e) => handleContextMenu(e, pos.node)}
+        onMouseDown={(e) => handleMouseDown(e, pos.node)}
+        onMouseEnter={() => handleMouseEnter(pos.node.id)}
+        onMouseLeave={() => handleMouseLeave(pos.node.id)}
+        onMouseUp={() => handleMouseUp(pos.node.id)}
         className={cls}
-        style={{ cursor: isRoot ? "default" : "pointer" }}
+        style={{ cursor }}
       >
         <rect x={pos.x} y={pos.y} width={pos.w} height={NODE_H} rx={6} />
         <text

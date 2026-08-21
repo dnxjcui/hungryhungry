@@ -53,3 +53,13 @@
   stroke: var(--accent);
   stroke-dasharray: none;
 }
+
+.tree-node.dragging rect {
+  opacity: 0.4;
+}
+
+.tree-node.drop-target rect {
+  stroke: var(--success, #3fb950);
+  stroke-width: 2.5;
+  filter: drop-shadow(0 0 4px var(--success, #3fb950));
+}

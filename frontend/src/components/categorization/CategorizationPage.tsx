@@ -120,7 +120,7 @@ export default function CategorizationPage() {
         <h2>Category Tree</h2>
         <p className="tree-hint">
           Click to toggle active/inactive. Right-click to add, rename, or
-          delete.
+          delete. Drag a node onto another to reparent it.
         </p>
         <CategoryTree
           tree={tree}

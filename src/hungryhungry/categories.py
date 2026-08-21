@@ -548,6 +548,47 @@ def delete_category(category_id: int) -> dict:
     return {"deleted": row["name"], "reassigned_to": reassigned_to, **counts}
 
 
+def reparent_category(category_id: int, new_parent_id: int) -> dict:
+    """Moves a category (and its subtree) under a new parent."""
+    with db_setup.get_connection() as conn:
+        row = conn.execute(
+            "SELECT id, name, parent_id FROM categories WHERE id = ?",
+            (category_id,),
+        ).fetchone()
+        if row is None:
+            raise ValueError(f"No category with id={category_id}")
+        if row["name"] in _PROTECTED_ROOTS:
+            raise ValueError(f'"{row["name"]}" is a root and cannot be moved.')
+
+        parent = conn.execute(
+            "SELECT id, name FROM categories WHERE id = ?", (new_parent_id,)
+        ).fetchone()
+        if parent is None:
+            raise ValueError(f"No category with id={new_parent_id}")
+
+        if new_parent_id == category_id:
+            raise ValueError("Cannot reparent a category under itself.")
+
+        ancestor = new_parent_id
+        while ancestor is not None:
+            anc_row = conn.execute(
+                "SELECT parent_id FROM categories WHERE id = ?", (ancestor,)
+            ).fetchone()
+            if anc_row is None:
+                break
+            if anc_row["parent_id"] == category_id:
+                raise ValueError("Cannot reparent a category under one of its own descendants.")
+            ancestor = anc_row["parent_id"]
+
+        conn.execute(
+            "UPDATE categories SET parent_id = ? WHERE id = ?",
+            (new_parent_id, category_id),
+        )
+        conn.commit()
+
+    return {"moved": row["name"], "new_parent": parent["name"]}
+
+
 def remove_merchant_rule(rule_id: int) -> None:
     """Stops future auto-categorization for this merchant - does not revert
     transactions already categorized under the rule."""
