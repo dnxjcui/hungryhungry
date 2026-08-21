@@ -259,13 +259,24 @@ def duplicate_receipts() -> list[dict]:
 @router.post("/{receipt_id}/confirm-duplicate")
 def confirm_duplicate(receipt_id: int) -> dict:
     with db_setup.get_connection() as conn:
+        row = conn.execute(
+            "SELECT image_path FROM receipts WHERE id = ?", (receipt_id,)
+        ).fetchone()
+        if not row:
+            return {"error": "not found"}
+        conn.execute("DELETE FROM receipt_items WHERE receipt_id = ?", (receipt_id,))
         conn.execute(
-            "UPDATE receipts SET needs_review=0, is_removed=1, "
-            "updated_at=CURRENT_TIMESTAMP WHERE id=?",
-            (receipt_id,),
+            "DELETE FROM merchant_receipt_examples WHERE receipt_id = ?", (receipt_id,)
         )
+        conn.execute("DELETE FROM receipts WHERE id = ?", (receipt_id,))
         conn.commit()
-    return {"confirmed": True}
+        if row["image_path"]:
+            image = Path(row["image_path"])
+            if not image.is_absolute():
+                image = config.REPO_ROOT / image
+            if image.exists():
+                image.unlink()
+    return {"deleted": True}
 
 
 @router.post("/{receipt_id}/reject-duplicate")

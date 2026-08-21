@@ -32,6 +32,7 @@ _ADDED_COLUMNS: dict[str, list[tuple[str, str]]] = {
     ],
     "transactions": [
         ("plaid_category_detailed", "TEXT"),
+        ("is_internal_transfer", "BOOLEAN NOT NULL DEFAULT 0"),
     ],
     "receipts": [
         ("source_hash", "TEXT"),
@@ -199,6 +200,53 @@ def _populate_merchant_db(conn: sqlite3.Connection) -> None:
         )
 
 
+import re as _re
+
+_TRANSFER_PATTERNS = _re.compile(
+    r"(?:PAYMENT\s*(?:THANK\s*YOU|RECEIVED)|"
+    r"AUTOPAY|"
+    r"AUTOMATIC\s+PAYMENT|"
+    r"CREDIT\s+CARD\s+PAYMENT|"
+    r"CREDIT\s+CRD\s+(?:AUTO)?PAY|"
+    r"ONLINE\s+(?:PAYMENT|TRANSFER)|"
+    r"ACH\s+(?:CREDIT|DEBIT)\s+(?:PAYMENT|TRANSFER)|"
+    r"BALANCE\s+TRANSFER)",
+    _re.IGNORECASE,
+)
+
+_NON_SPEND_PRIMARY = {"TRANSFER_IN", "TRANSFER_OUT"}
+_NON_SPEND_DETAILED = {"LOAN_PAYMENTS_CREDIT_CARD_PAYMENT"}
+
+
+def _detect_internal_transfers(conn: sqlite3.Connection) -> None:
+    """Marks transactions as internal transfers based on Plaid categories
+    or raw_name pattern matching. Idempotent."""
+    conn.execute(
+        "UPDATE transactions SET is_internal_transfer = 1 "
+        "WHERE is_internal_transfer = 0 AND ("
+        "  plaid_category IN ({primary}) OR "
+        "  plaid_category_detailed IN ({detailed})"
+        ")".format(
+            primary=",".join(f"'{c}'" for c in _NON_SPEND_PRIMARY),
+            detailed=",".join(f"'{c}'" for c in _NON_SPEND_DETAILED),
+        )
+    )
+    rows = conn.execute(
+        "SELECT id, raw_name FROM transactions "
+        "WHERE is_internal_transfer = 0 AND plaid_category IS NULL"
+    ).fetchall()
+    ids_to_mark = [
+        row[0] for row in rows
+        if row[1] and _TRANSFER_PATTERNS.search(row[1])
+    ]
+    if ids_to_mark:
+        placeholders = ",".join("?" * len(ids_to_mark))
+        conn.execute(
+            f"UPDATE transactions SET is_internal_transfer = 1 WHERE id IN ({placeholders})",
+            ids_to_mark,
+        )
+
+
 def backup_db_file(db_path: Path | None = None) -> Path | None:
     """Copies finance.db (+ its WAL/SHM sidecar files, if present) to a
     timestamped backup before a risky/bulk write - same pattern as
@@ -230,6 +278,7 @@ def init_db(db_path: Path | None = None) -> None:
         _migrate_custom_categories_table(conn)
         _migrate_category_root(conn)
         _populate_merchant_db(conn)
+        _detect_internal_transfers(conn)
         row = conn.execute("SELECT version FROM schema_version").fetchone()
         if row is None:
             conn.execute(

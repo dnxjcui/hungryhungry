@@ -104,28 +104,39 @@ def _upsert_transactions(conn, transactions: list[dict], account_id_by_plaid_id:
         if account_id is None:
             continue  # account not in this item's account list (shouldn't happen)
         pfc = txn.get("personal_finance_category") or {}
+        primary_cat = pfc.get("primary")
+        detailed_cat = pfc.get("detailed")
+        raw_name = txn.get("name") or txn.get("merchant_name") or "Unknown"
+        is_transfer = int(
+            primary_cat in ("TRANSFER_IN", "TRANSFER_OUT")
+            or detailed_cat == "LOAN_PAYMENTS_CREDIT_CARD_PAYMENT"
+            or (primary_cat is None and bool(db_setup._TRANSFER_PATTERNS.search(raw_name)))
+        )
         conn.execute(
             "INSERT INTO transactions (plaid_transaction_id, account_id, date, "
             "authorized_date, raw_name, amount, currency, plaid_category, "
-            "plaid_category_detailed, pending) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+            "plaid_category_detailed, pending, is_internal_transfer) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
             "ON CONFLICT(plaid_transaction_id) DO UPDATE SET "
             "date=excluded.date, authorized_date=excluded.authorized_date, "
             "raw_name=excluded.raw_name, amount=excluded.amount, "
             "plaid_category=excluded.plaid_category, "
             "plaid_category_detailed=excluded.plaid_category_detailed, "
-            "pending=excluded.pending, updated_at=CURRENT_TIMESTAMP",
+            "pending=excluded.pending, "
+            "is_internal_transfer=excluded.is_internal_transfer, "
+            "updated_at=CURRENT_TIMESTAMP",
             (
                 txn["transaction_id"],
                 account_id,
                 txn["date"],
                 txn.get("authorized_date"),
-                txn.get("name") or txn.get("merchant_name") or "Unknown",
+                raw_name,
                 txn["amount"],
                 txn.get("iso_currency_code") or "USD",
-                pfc.get("primary"),
-                pfc.get("detailed"),
+                primary_cat,
+                detailed_cat,
                 bool(txn.get("pending")),
+                is_transfer,
             ),
         )
         count += 1

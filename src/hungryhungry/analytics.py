@@ -48,7 +48,8 @@ _NON_SPEND_PRIMARY_CATEGORIES = ("TRANSFER_IN", "TRANSFER_OUT")
 _NON_SPEND_DETAILED_CATEGORIES = ("LOAN_PAYMENTS_CREDIT_CARD_PAYMENT",)
 _SPEND_FILTER_SQL = (
     "(plaid_category IS NULL OR plaid_category NOT IN ({primary})) "
-    "AND (plaid_category_detailed IS NULL OR plaid_category_detailed NOT IN ({detailed}))"
+    "AND (plaid_category_detailed IS NULL OR plaid_category_detailed NOT IN ({detailed})) "
+    "AND is_internal_transfer = 0"
 ).format(
     primary=",".join(f"'{c}'" for c in _NON_SPEND_PRIMARY_CATEGORIES),
     detailed=",".join(f"'{c}'" for c in _NON_SPEND_DETAILED_CATEGORIES),

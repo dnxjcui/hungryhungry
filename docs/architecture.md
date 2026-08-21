@@ -54,9 +54,11 @@
 | `llm_client.py` | Ollama OpenAI-compatible wrapper; forces `keep_alive:0` unload after each nightly batch. Also provides `set_keep_alive()` for single-receipt reprocessing (keeps model loaded 1 min via native Ollama `/api/chat` endpoint) |
 | `process_llm.py` | Nightly batch orchestration: categorize → OCR → parse+discrepancy-check → match → unload. Also provides `parse_single_receipt()` for synchronous single-receipt reprocess |
 | `matching.py` | Receipt↔transaction matching (amount/date/merchant), independently testable |
-| `analytics.py` | Single source of truth for all dashboard aggregation, matching-aware (no double-counting). Reads through the `active_transactions` view, never the raw `transactions` table (see below) |
-| `categories.py` | The category tree (arbitrary-depth parent/child), merchant→category rules, and normalized merchant-name matching - see `docs/categorization.md` |
+| `analytics.py` | Single source of truth for all dashboard aggregation, matching-aware (no double-counting). Excludes internal transfers/CC payments (via `is_internal_transfer` flag + Plaid category filter). Reads through the `active_transactions` view, never the raw `transactions` table (see below) |
+| `categories.py` | The category tree (arbitrary-depth parent/child), merchant→category rules, normalized merchant-name matching, and re-scan triggers (clearing transactions/receipt items for re-categorization when a child category is added) - see `docs/categorization.md` |
 | `receipt_watcher.py` | `watchdog` service watching the HFS folder, registers new receipts in the DB. Anonymizes filenames (date-prefixed random hash, never the original name), rejects an exact-duplicate upload before it touches disk (content hash), and owns the `pending/`/`processed/` file lifecycle (`move_to_processed`, `move_to_pending`, `remove_receipt`, `reprocess_receipt`) - see `docs/categorization.md` |
+| `merchant_resolution.py` | Receipt merchant resolution harness: fuzzy-matches LLM-extracted merchant names against the bank merchant DB, then (if ambiguous) uses a second LLM call comparing OCR text against stored example receipts |
+| `web_search.py` | DuckDuckGo web search for enriching merchant context during categorization (cached in `merchant_web_context` table) |
 | `batch_status.py` | Thread-safe, process-global status for the on-demand LLM batch, so "Categorize Now"'s progress survives navigating to another page and back |
 | `locking.py` | `filelock` helper preventing a "Sync Now" click from colliding with the nightly batch |
 | `institutions.py` | Managing linked institutions: listing and unlinking (with Plaid revocation when possible) |
@@ -82,12 +84,12 @@ React SPA built with Vite + TypeScript. Six pages:
 
 | Page | Features |
 |---|---|
-| Overview | Metrics cards, accounts table, last sync (EST label), Sync Now + Categorize Now buttons, SSE batch progress with model-loading detection |
-| Trends | Recharts AreaChart for daily spend + net worth, 30/60/90d period selector |
-| Projections | Recharts ComposedChart with actual area + projected dashed line, "Today" reference line |
-| Categorization | Pie chart, custom SVG category tree (arbitrary-depth, L-shaped connecting lines, click-to-toggle), transaction browser with category filter, LLM-powered suggestions |
-| Receipts | Upload, price review table, ambiguous matches, Google Photos-style duplicate comparison (side-by-side images + Yes/No), all-receipts table (chevron expand, icon buttons, synchronous reprocess) |
-| Link Bank | Add Bank/Investment buttons (via pywebview JS API bridge), linked institutions list with confirm-before-remove, Plaid Portal link |
+| Overview | Metrics cards, accounts table, last sync (EST label), Sync Now + Categorize Now buttons, SSE batch progress with model-loading detection — see `docs/tab-overview.md` |
+| Trends | Recharts AreaChart for daily spend + net worth, 30/60/90d period selector — see `docs/tab-trends.md` |
+| Projections | Recharts ComposedChart with actual area + projected dashed line, "Today" reference line — see `docs/tab-projections.md` |
+| Categorization | Pie chart (stable colors), Sankey flow diagram, custom SVG category tree (arbitrary-depth, centered layout, click-to-toggle), transaction browser, LLM-powered suggestions — see `docs/tab-categorization.md` |
+| Receipts | Upload, price review table, ambiguous matches, duplicate comparison (hard delete on confirm), all-receipts table (chevron expand, editable item categories, synchronous reprocess) — see `docs/tab-receipts.md` |
+| Link Bank | Add Bank/Investment buttons (via pywebview JS API bridge), linked institutions list with confirm-before-remove — see `docs/tab-link-bank.md` |
 
 ### Why a native app shell
 
