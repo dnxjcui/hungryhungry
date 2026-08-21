@@ -294,6 +294,13 @@ no tax. Only include actually purchased line items in
 items_pass1/items_pass2 - exclude subtotal/tax/total lines from those
 arrays (tax is reported once via the "tax" field, not as a line item). If
 a pass's text is empty or unreadable, return an empty list for that pass.
+
+VERIFICATION: you have a sum_numbers tool available. BEFORE returning your
+final JSON, call sum_numbers with ALL item prices (price * quantity for
+each item) from your items_pass1 list. The result MUST match the subtotal
+(if reported) or the total minus tax. If it does not match, re-examine
+your items - you likely included a non-item (address, subtotal line) or
+missed/mispriced an item.
 """
 
 
@@ -688,6 +695,128 @@ def _items_sum(items: list[dict]) -> float:
     return total
 
 
+def _items_match_total(response: dict) -> tuple[bool, str]:
+    """Checks whether extracted items sum to the receipt's total (minus tax)
+    or subtotal. Returns (matches, detail_message)."""
+    receipt_total = _coerce_float(response.get("total"))
+    subtotal = _coerce_float(response.get("subtotal"))
+    tax = _coerce_float(response.get("tax")) or 0.0
+
+    target = subtotal if subtotal and subtotal > 0 else (
+        (receipt_total - tax) if receipt_total and receipt_total > 0 else None
+    )
+    if target is None:
+        return True, "no total to verify against"
+
+    items_sum = max(
+        _items_sum(response.get("items_pass1", [])),
+        _items_sum(response.get("items_pass2", [])),
+    )
+    tolerance = max(1.0, target * 0.05)
+    diff = abs(items_sum - target)
+    if diff <= tolerance:
+        return True, f"items={items_sum:.2f} target={target:.2f} diff={diff:.2f}"
+    return False, (
+        f"items={items_sum:.2f} target={target:.2f} diff={diff:.2f} "
+        f"(tolerance={tolerance:.2f})"
+    )
+
+
+def _call_llm_with_tools(system_prompt: str, user_prompt: str) -> dict:
+    """Tries tool-use chat (so the LLM can self-check sums via sum_numbers),
+    falls back to plain chat_json on any failure."""
+    try:
+        return llm_client.chat_json_with_tools(system_prompt, user_prompt)
+    except Exception:
+        return llm_client.chat_json(system_prompt, user_prompt)
+
+
+def _parse_receipt_response(
+    system_prompt: str, user_prompt: str, receipt_id: int, cat_examples: str,
+) -> tuple[dict, list[str]]:
+    """Parses a receipt with post-check verification and retry.
+    Returns (response, warnings)."""
+    warnings: list[str] = []
+
+    response = llm_client.chat_json(system_prompt, user_prompt)
+
+    if _extraction_looks_incomplete(response):
+        retry_prompt = _build_receipt_parse_prompt(
+            emphasize_completeness=True, category_examples=cat_examples
+        )
+        try:
+            retry_response = llm_client.chat_json(retry_prompt, user_prompt)
+        except LLMJSONError:
+            retry_response = None
+        if retry_response is not None:
+            original_covered = max(
+                _items_sum(response.get("items_pass1", [])),
+                _items_sum(response.get("items_pass2", [])),
+            )
+            retry_covered = max(
+                _items_sum(retry_response.get("items_pass1", [])),
+                _items_sum(retry_response.get("items_pass2", [])),
+            )
+            if retry_covered > original_covered:
+                response = retry_response
+
+    matches, detail = _items_match_total(response)
+    if not matches:
+        logger.warning(f"Receipt {receipt_id}: item sum mismatch ({detail}), retrying with hint and tools")
+        items_sum_val = max(
+            _items_sum(response.get("items_pass1", [])),
+            _items_sum(response.get("items_pass2", [])),
+        )
+        receipt_total = _coerce_float(response.get("total")) or 0
+        hint_prompt = (
+            f"Your previous extraction had items summing to ${items_sum_val:.2f} "
+            f"but the receipt total is ${receipt_total:.2f}. This means you likely "
+            f"included a non-product line (shipping address, subtotal) as an item, "
+            f"or mispriced/missed an item. Re-extract ONLY actual purchased products."
+        )
+        hint_user = json.dumps({
+            "pass1_text": json.loads(user_prompt)["pass1_text"],
+            "pass2_text": json.loads(user_prompt)["pass2_text"],
+            "correction_hint": hint_prompt,
+        })
+        try:
+            retry2 = _call_llm_with_tools(system_prompt, hint_user)
+        except LLMJSONError:
+            retry2 = None
+        if retry2 is not None:
+            matches2, detail2 = _items_match_total(retry2)
+            if matches2:
+                response = retry2
+                logger.info(f"Receipt {receipt_id}: retry fixed the mismatch ({detail2})")
+            else:
+                target = (
+                    _coerce_float(response.get("subtotal"))
+                    or (_coerce_float(response.get("total")) or 0) - (_coerce_float(response.get("tax")) or 0)
+                )
+                orig_diff = abs(
+                    max(_items_sum(response.get("items_pass1", [])),
+                        _items_sum(response.get("items_pass2", [])))
+                    - target
+                )
+                retry_target = (
+                    _coerce_float(retry2.get("subtotal"))
+                    or (_coerce_float(retry2.get("total")) or 0) - (_coerce_float(retry2.get("tax")) or 0)
+                )
+                retry_diff = abs(
+                    max(_items_sum(retry2.get("items_pass1", [])),
+                        _items_sum(retry2.get("items_pass2", [])))
+                    - retry_target
+                )
+                if retry_diff < orig_diff:
+                    response = retry2
+                warnings.append(
+                    f"Receipt {receipt_id}: item sum still doesn't match total after retry "
+                    f"({detail2}) — flagged for manual review"
+                )
+
+    return response, warnings
+
+
 def _extraction_looks_incomplete(response: dict) -> bool:
     """True if the response's own reported subtotal isn't covered by the
     items it actually extracted - a strong signal the model stopped early
@@ -722,43 +851,21 @@ def parse_receipts(conn) -> tuple[int, list[str]]:
 
     cat_examples = _get_category_examples(conn)
     system_prompt = _build_receipt_parse_prompt(category_examples=cat_examples)
-    retry_system_prompt = _build_receipt_parse_prompt(emphasize_completeness=True, category_examples=cat_examples)
     for row in rows:
         user_prompt = json.dumps(
             {"pass1_text": row["ocr_text_pass1"] or "", "pass2_text": row["ocr_text_pass2"] or ""}
         )
         try:
-            response = llm_client.chat_json(system_prompt, user_prompt)
+            response, parse_warnings = _parse_receipt_response(
+                system_prompt, user_prompt, row["id"], cat_examples,
+            )
         except LLMJSONError as exc:
-            msg = f"Receipt parse failed for receipt id={row['id']}: {exc}"
+            msg = str(exc)
             logger.error(msg)
             errors.append(msg)
             continue
-
-        if _extraction_looks_incomplete(response):
-            logger.warning(
-                f"Receipt {row['id']}: extracted items don't cover the reported subtotal, "
-                "retrying once with a stronger prompt"
-            )
-            try:
-                retry_response = llm_client.chat_json(retry_system_prompt, user_prompt)
-            except LLMJSONError:
-                retry_response = None  # keep the original - not worth losing the receipt over a failed retry
-            if retry_response is not None:
-                original_covered = max(
-                    _items_sum(response.get("items_pass1", [])), _items_sum(response.get("items_pass2", []))
-                )
-                retry_covered = max(
-                    _items_sum(retry_response.get("items_pass1", [])),
-                    _items_sum(retry_response.get("items_pass2", [])),
-                )
-                if retry_covered > original_covered:
-                    response = retry_response
-                if _extraction_looks_incomplete(response):
-                    errors.append(
-                        f"Receipt {row['id']}: item extraction may still be incomplete after retry - "
-                        "worth reviewing manually against the original receipt"
-                    )
+        errors.extend(parse_warnings)
+        sum_mismatch = bool(parse_warnings)
 
         aligned = _align_items(response.get("items_pass1", []), response.get("items_pass2", []))
         has_discrepancy = False
@@ -823,12 +930,13 @@ def parse_receipts(conn) -> tuple[int, list[str]]:
             "llm_merchant_name=?, llm_receipt_total=?, llm_raw_response=?, has_discrepancy=?, "
             "needs_review=?"
         )
+        needs_review = has_discrepancy or sum_mismatch
         update_params: list = [
             response.get("merchant_name"),
             receipt_total,
             json.dumps(response),
             has_discrepancy,
-            has_discrepancy,
+            needs_review,
         ]
         if purchase_date:
             update_fields += ", date=?, date_source='ocr'"
@@ -883,27 +991,15 @@ def parse_single_receipt(conn, receipt_id: int, keep_alive: str | None = None) -
     )
 
     try:
-        response = llm_client.chat_json(system_prompt, user_prompt)
+        response, parse_warnings = _parse_receipt_response(
+            system_prompt, user_prompt, receipt_id, cat_examples,
+        )
     except LLMJSONError as exc:
-        logger.error(f"Receipt parse failed for receipt id={receipt_id}: {exc}")
+        logger.error(str(exc))
         return
-
-    if _extraction_looks_incomplete(response):
-        retry_system_prompt = _build_receipt_parse_prompt(emphasize_completeness=True, category_examples=cat_examples)
-        try:
-            retry_response = llm_client.chat_json(retry_system_prompt, user_prompt)
-        except LLMJSONError:
-            retry_response = None
-        if retry_response is not None:
-            original_covered = max(
-                _items_sum(response.get("items_pass1", [])), _items_sum(response.get("items_pass2", []))
-            )
-            retry_covered = max(
-                _items_sum(retry_response.get("items_pass1", [])),
-                _items_sum(retry_response.get("items_pass2", [])),
-            )
-            if retry_covered > original_covered:
-                response = retry_response
+    sum_mismatch = bool(parse_warnings)
+    for w in parse_warnings:
+        logger.warning(w)
 
     valid_cats = set(categories.get_all_category_names())
 
@@ -960,12 +1056,13 @@ def parse_single_receipt(conn, receipt_id: int, keep_alive: str | None = None) -
         "llm_merchant_name=?, llm_receipt_total=?, llm_raw_response=?, has_discrepancy=?, "
         "needs_review=?"
     )
+    needs_review = has_discrepancy or sum_mismatch
     params: list = [
         response.get("merchant_name"),
         receipt_total,
         json.dumps(response),
         has_discrepancy,
-        has_discrepancy,
+        needs_review,
     ]
     if purchase_date:
         update_fields += ", date=?, date_source='ocr'"

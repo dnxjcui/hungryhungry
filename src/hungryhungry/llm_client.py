@@ -108,6 +108,94 @@ def chat_json(system_prompt: str, user_prompt: str, model: str | None = None) ->
         ) from exc
 
 
+SUM_TOOL = {
+    "type": "function",
+    "function": {
+        "name": "sum_numbers",
+        "description": "Sums a list of numbers. Use this to verify your item prices add up to the receipt subtotal/total before responding.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "numbers": {
+                    "type": "array",
+                    "items": {"type": "number"},
+                    "description": "The numbers to sum",
+                },
+            },
+            "required": ["numbers"],
+        },
+    },
+}
+
+
+def chat_json_with_tools(
+    system_prompt: str, user_prompt: str, model: str | None = None
+) -> dict:
+    """Like chat_json but provides the LLM with a sum_numbers tool via
+    Ollama's native /api/chat endpoint. Handles the tool-call loop: if the
+    model calls sum_numbers, we compute the result and feed it back so it
+    can verify its arithmetic before returning the final JSON."""
+    model = model or config.OLLAMA_MODEL
+    messages = [
+        {"role": "system", "content": system_prompt},
+        {"role": "user", "content": user_prompt},
+    ]
+
+    max_tool_rounds = 5
+    for _ in range(max_tool_rounds):
+        resp = requests.post(
+            f"{_OLLAMA_NATIVE_BASE_URL}/api/chat",
+            json={
+                "model": model,
+                "messages": messages,
+                "tools": [SUM_TOOL],
+                "stream": False,
+            },
+            timeout=(5, 300),
+        )
+        resp.raise_for_status()
+        data = resp.json()
+        msg = data.get("message", {})
+
+        tool_calls = msg.get("tool_calls")
+        if not tool_calls:
+            content = msg.get("content", "")
+            try:
+                parsed = json.loads(_fix_json(content))
+                if not isinstance(parsed, dict):
+                    raise json.JSONDecodeError(
+                        "expected object, got " + type(parsed).__name__, content, 0
+                    )
+                return parsed
+            except json.JSONDecodeError:
+                logger.warning("Tool-use chat returned non-JSON, retrying with stricter prompt")
+                messages.append({"role": "assistant", "content": content})
+                messages.append({
+                    "role": "user",
+                    "content": "That was not valid JSON. Return ONLY the JSON object requested.",
+                })
+                continue
+
+        messages.append(msg)
+        for tc in tool_calls:
+            fn = tc.get("function", {})
+            if fn.get("name") == "sum_numbers":
+                numbers = fn.get("arguments", {}).get("numbers", [])
+                result = sum(float(n) for n in numbers)
+                messages.append({
+                    "role": "tool",
+                    "content": json.dumps({"sum": round(result, 2)}),
+                })
+                logger.info(f"LLM called sum_numbers({numbers}) = {result:.2f}")
+            else:
+                messages.append({
+                    "role": "tool",
+                    "content": json.dumps({"error": f"unknown tool: {fn.get('name')}"}),
+                })
+
+    raise LLMJSONError("Model exhausted tool-call rounds without returning JSON")
+
+
 def set_keep_alive(duration: str = "1m", model: str | None = None) -> None:
     """Tells Ollama to keep the model loaded for `duration` (e.g. "1m").
     Uses the native /api/chat endpoint since keep_alive isn't reliably

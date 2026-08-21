@@ -334,14 +334,16 @@ def test_parse_receipts_flags_receipt_if_still_incomplete_after_retry(db_with_re
 
     with patch(
         "hungryhungry.process_llm.llm_client.chat_json", return_value=still_incomplete_response
-    ) as mock_chat_json:
+    ) as mock_chat_json, patch(
+        "hungryhungry.process_llm._call_llm_with_tools", return_value=still_incomplete_response
+    ):
         with db_setup.get_connection() as conn:
             processed, errors = process_llm.parse_receipts(conn)
 
     assert mock_chat_json.call_count == 2
     assert processed == 1  # still processed - partial data beats none
     assert len(errors) == 1
-    assert "incomplete" in errors[0]
+    assert "review" in errors[0]
 
     with db_setup.get_connection() as conn:
         items = conn.execute("SELECT item_name FROM receipt_items").fetchall()
@@ -357,7 +359,7 @@ def test_extraction_looks_incomplete_ignores_receipts_without_a_reported_subtota
 def test_parse_receipts_adds_a_separate_tax_line_item(db_with_receipt):
     fake_response = {
         "merchant_name": "Trader Joe's",
-        "total": 5.94,
+        "total": 2.45,
         "tax": 0.46,
         "items_pass1": [{"name": "Bananas", "price": 1.99, "quantity": 1, "category": "Groceries"}],
         "items_pass2": [{"name": "Bananas", "price": 1.99, "quantity": 1, "category": "Groceries"}],
