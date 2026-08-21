@@ -66,7 +66,6 @@ export default function TransactionBrowser({ categories, onRefresh }: Props) {
               {c}
             </option>
           ))}
-          <option value="Mixed Category">Mixed Category</option>
           <option value="Uncategorized">Uncategorized</option>
         </select>
       </div>

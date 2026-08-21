@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { apiPost } from "../../api/client";
+import { apiDelete, apiPost } from "../../api/client";
 import type { CategoryNode } from "../../types";
 import "./TreeContextMenu.css";
 
@@ -69,9 +69,9 @@ export default function TreeContextMenu({
     }
   };
 
-  const handleDeactivate = async () => {
+  const handleDelete = async () => {
     try {
-      await apiPost(`/categories/${node.id}/deactivate`);
+      await apiDelete(`/categories/${node.id}`);
       onRefresh();
       onClose();
     } catch (e) {
@@ -88,7 +88,9 @@ export default function TreeContextMenu({
     }
   };
 
-  const isRoot = node.name === "All Spending (Other By Default)";
+  const isRoot =
+    node.name === "All Spending (Other By Default)" ||
+    node.name === "All Income";
 
   if (mode === "add") {
     return (
@@ -154,9 +156,9 @@ export default function TreeContextMenu({
           Rename
         </button>
       )}
-      {!isRoot && node.is_active && (
-        <button className="ctx-item ctx-danger" onClick={handleDeactivate}>
-          Deactivate
+      {!isRoot && (
+        <button className="ctx-item ctx-danger" onClick={handleDelete}>
+          Delete
         </button>
       )}
       {error && <div className="ctx-error">{error}</div>}

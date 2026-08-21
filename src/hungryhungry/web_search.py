@@ -15,7 +15,10 @@ logger = get_logger(__name__)
 
 def _do_search(query: str) -> str | None:
     try:
-        from duckduckgo_search import DDGS
+        try:
+            from ddgs import DDGS
+        except ImportError:
+            from duckduckgo_search import DDGS
 
         with DDGS() as ddgs:
             results = list(ddgs.text(query, max_results=3))

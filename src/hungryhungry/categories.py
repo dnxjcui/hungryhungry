@@ -486,6 +486,51 @@ def set_merchant_category(merchant_name: str, category: str) -> int:
         return updated
 
 
+def delete_category(category_id: int) -> dict:
+    """Permanently deletes a category, reassigning all usages (transactions,
+    receipt items, merchant rules) to its parent. Children are reparented
+    to the deleted category's parent as well."""
+    with db_setup.get_connection() as conn:
+        row = conn.execute(
+            "SELECT id, name, parent_id FROM categories WHERE id = ?",
+            (category_id,),
+        ).fetchone()
+        if row is None:
+            raise ValueError(f"No category with id={category_id}")
+        if row["name"] in _PROTECTED_ROOTS:
+            raise ValueError(
+                f'"{row["name"]}" is a root category and cannot be deleted.'
+            )
+
+        parent_id = row["parent_id"]
+        if parent_id is not None:
+            parent = conn.execute(
+                "SELECT name FROM categories WHERE id = ?", (parent_id,)
+            ).fetchone()
+            reassigned_to = parent["name"] if parent else FALLBACK_CATEGORY
+        else:
+            reassigned_to = FALLBACK_CATEGORY
+
+        counts = {}
+        for table, column in _REASSIGNABLE_TABLES.items():
+            result = conn.execute(
+                f"UPDATE {table} SET {column} = ?, updated_at = CURRENT_TIMESTAMP "
+                f"WHERE {column} = ?",
+                (reassigned_to, row["name"]),
+            )
+            counts[table] = result.rowcount
+
+        conn.execute(
+            "UPDATE categories SET parent_id = ? WHERE parent_id = ?",
+            (parent_id, category_id),
+        )
+
+        conn.execute("DELETE FROM categories WHERE id = ?", (category_id,))
+        conn.commit()
+
+    return {"deleted": row["name"], "reassigned_to": reassigned_to, **counts}
+
+
 def remove_merchant_rule(rule_id: int) -> None:
     """Stops future auto-categorization for this merchant - does not revert
     transactions already categorized under the rule."""

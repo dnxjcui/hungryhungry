@@ -57,6 +57,11 @@ def deactivate(category_id: int) -> dict:
     return categories.deactivate_category(category_id)
 
 
+@router.delete("/{category_id}")
+def delete_category(category_id: int) -> dict:
+    return categories.delete_category(category_id)
+
+
 @router.post("/{category_id}/reactivate")
 def reactivate(category_id: int) -> dict:
     return categories.reactivate_category(category_id)
