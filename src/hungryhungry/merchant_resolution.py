@@ -22,19 +22,19 @@ from hungryhungry.logging_setup import get_logger
 
 logger = get_logger(__name__)
 
-_RESOLVE_SYSTEM_PROMPT = """You are a receipt-merchant matching assistant. You will be given:
-1. The OCR text from a receipt that needs to be identified
-2. Up to 3 candidate merchants, each with an example receipt OCR text
-
-Your job: determine which candidate merchant this receipt belongs to, or
-if none match, say so.
-
-Compare receipt structure, formatting, merchant names/logos mentioned in
-the text, address, phone numbers, and product types - not just the header.
-
-Respond with ONLY a JSON object:
-{{"merchant_index": <0-based index of the best match, or -1 if none match>, "confidence": <0.0 to 1.0>}}
-"""
+_RESOLVE_SYSTEM_PROMPT = (
+    "You are a receipt-merchant matching assistant. You will be given:\n"
+    "1. The OCR text from a receipt that needs to be identified\n"
+    "2. Up to 3 candidate merchants, each with an example receipt OCR text\n\n"
+    "Your job: determine which candidate merchant this receipt belongs to, or "
+    "if none match, say so.\n\n"
+    "Compare receipt structure, formatting, merchant names/logos mentioned in "
+    "the text, address, phone numbers, and product types - not just the header.\n\n"
+    'Respond with ONLY a JSON object like this:\n'
+    '{"merchant_index": 0, "confidence": 0.9}\n\n'
+    "merchant_index is the 0-based index of the best match, or -1 if none match. "
+    "confidence is a number from 0.0 to 1.0."
+)
 
 
 def _top_candidates(conn, llm_merchant_name: str, limit: int = 3) -> list[dict]:
@@ -94,10 +94,10 @@ def resolve_receipt_merchant(conn, receipt_id: int) -> int | None:
         example = _get_example_receipt(conn, c["id"])
         candidate_data.append({
             "merchant_name": c["normalized_name"],
-            "example_receipt_ocr": example or "(no example receipt available)",
+            "example_receipt_ocr": (example[:1500] if example else "(no example receipt available)"),
         })
 
-    ocr_text = receipt["ocr_text_pass1"] or receipt["ocr_text_pass2"] or ""
+    ocr_text = (receipt["ocr_text_pass1"] or receipt["ocr_text_pass2"] or "")[:2000]
     user_prompt = json.dumps({
         "receipt_ocr": ocr_text,
         "candidates": candidate_data,

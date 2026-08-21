@@ -86,8 +86,7 @@ function layoutForest(
 
   for (const root of roots) {
     const w = leafCount(root) * (nodeW + hGap) - hGap;
-    const rootX = cursor + w / 2 - nodeW / 2;
-    positions.push(layout(root, rootX, 0, nodeW, hGap));
+    positions.push(layout(root, cursor, 0, nodeW, hGap));
     cursor += w + hGap;
   }
 

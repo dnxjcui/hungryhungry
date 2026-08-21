@@ -1,21 +1,56 @@
+import { useMemo } from "react";
 import { PieChart, Pie, Cell, Tooltip, Legend, ResponsiveContainer } from "recharts";
 import type { CategoryBreakdown } from "../../types";
 
-const COLORS = [
+const PALETTE = [
   "#2a78d6", "#3fb950", "#d29922", "#f85149", "#a371f7",
   "#79c0ff", "#7ee787", "#e3b341", "#ff7b72", "#d2a8ff",
   "#56d364", "#ffa657", "#ff9bce", "#76e3ea", "#9098a8",
 ];
 
+function buildColorMap(allNames: string[]): Record<string, string> {
+  const sorted = [...allNames].sort();
+  const map: Record<string, string> = {};
+  sorted.forEach((name, i) => {
+    map[name] = PALETTE[i % PALETTE.length];
+  });
+  return map;
+}
+
 function fmt(n: number): string {
   return n.toLocaleString("en-US", { style: "currency", currency: "USD" });
 }
 
-interface Props {
-  data: CategoryBreakdown[];
+function CustomTooltip({ active, payload }: any) {
+  if (!active || !payload?.[0]) return null;
+  const { category, amount } = payload[0].payload;
+  return (
+    <div style={{
+      background: "transparent",
+      border: "none",
+      padding: 0,
+      whiteSpace: "nowrap",
+    }}>
+      <span style={{
+        color: "#fff",
+        fontWeight: 600,
+        fontSize: "0.85rem",
+        textShadow: "-1px -1px 0 #000, 1px -1px 0 #000, -1px 1px 0 #000, 1px 1px 0 #000",
+      }}>
+        {category} : {fmt(amount)}
+      </span>
+    </div>
+  );
 }
 
-export default function CategoryPieChart({ data }: Props) {
+interface Props {
+  data: CategoryBreakdown[];
+  allCategoryNames: string[];
+}
+
+export default function CategoryPieChart({ data, allCategoryNames }: Props) {
+  const colorMap = useMemo(() => buildColorMap(allCategoryNames), [allCategoryNames]);
+
   if (data.length === 0)
     return <p className="text-muted">No spend data for this period.</p>;
 
@@ -33,23 +68,21 @@ export default function CategoryPieChart({ data }: Props) {
           paddingAngle={2}
           stroke="none"
         >
-          {data.map((_, i) => (
-            <Cell key={i} fill={COLORS[i % COLORS.length]} />
+          {data.map((entry) => (
+            <Cell
+              key={entry.category}
+              fill={colorMap[entry.category] || "#9098a8"}
+            />
           ))}
         </Pie>
-        <Tooltip
-          contentStyle={{
-            background: "var(--bg-card)",
-            border: "1px solid var(--border)",
-            borderRadius: "var(--radius-sm)",
-            color: "var(--text-primary)",
-          }}
-          formatter={(v: number, name: string) => [fmt(v), name]}
-        />
+        <Tooltip content={<CustomTooltip />} />
         <Legend
           verticalAlign="bottom"
           iconSize={8}
           wrapperStyle={{ fontSize: "0.7rem", color: "var(--text-muted)" }}
+          formatter={(value: string) => (
+            <span style={{ color: colorMap[value] || "var(--text-muted)" }}>{value}</span>
+          )}
         />
       </PieChart>
     </ResponsiveContainer>

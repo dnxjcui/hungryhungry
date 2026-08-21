@@ -107,7 +107,7 @@ export default function CategorizationPage() {
       <div className="cat-top-row">
         <section className="cat-section cat-pie-section">
           <h2>Spending Breakdown</h2>
-          <CategoryPieChart data={breakdown} />
+          <CategoryPieChart data={breakdown} allCategoryNames={catNames} />
         </section>
 
         <section className="cat-section cat-sankey-section" ref={sankeyRef}>
