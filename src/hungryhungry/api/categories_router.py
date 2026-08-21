@@ -6,6 +6,7 @@ from fastapi import APIRouter, Query
 from pydantic import BaseModel
 
 from hungryhungry import categories
+from hungryhungry.db import db_setup
 from hungryhungry.process_llm import suggest_categories
 
 router = APIRouter(prefix="/categories", tags=["categories"])
@@ -90,3 +91,27 @@ def set_rule(body: SetRuleBody) -> dict:
 def delete_rule(rule_id: int) -> dict:
     categories.remove_merchant_rule(rule_id)
     return {"deleted": rule_id}
+
+
+merchants_router = APIRouter(prefix="/merchants", tags=["merchants"])
+
+
+@merchants_router.get("")
+def list_merchants() -> list[dict]:
+    with db_setup.get_connection() as conn:
+        rows = conn.execute(
+            "SELECT m.id, m.normalized_name, "
+            "(SELECT COUNT(*) FROM merchant_raw_names r WHERE r.merchant_id = m.id) AS raw_count "
+            "FROM merchants m ORDER BY m.normalized_name"
+        ).fetchall()
+    return [dict(r) for r in rows]
+
+
+@merchants_router.get("/{merchant_id}/raw-names")
+def merchant_raw_names(merchant_id: int) -> list[dict]:
+    with db_setup.get_connection() as conn:
+        rows = conn.execute(
+            "SELECT id, raw_name FROM merchant_raw_names WHERE merchant_id = ? ORDER BY raw_name",
+            (merchant_id,),
+        ).fetchall()
+    return [dict(r) for r in rows]

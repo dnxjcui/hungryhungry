@@ -79,6 +79,12 @@
   color: var(--text-primary);
 }
 
+.raw-name-hint {
+  color: var(--text-dimmed);
+  font-size: 0.75rem;
+  margin-left: 0.25rem;
+}
+
 .cat-cell-receipt {
   color: var(--text-muted);
   font-size: 0.85rem;

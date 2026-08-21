@@ -85,7 +85,12 @@ export default function TransactionBrowser({ categories, onRefresh }: Props) {
               {rows.map((r) => (
                 <tr key={r.id}>
                   <td className="text-muted">{r.date}</td>
-                  <td>{r.llm_normalized_merchant ?? r.raw_name}</td>
+                  <td>
+                    {r.llm_normalized_merchant ?? r.raw_name}
+                    {r.llm_normalized_merchant && r.llm_normalized_merchant !== r.raw_name && (
+                      <span className="raw-name-hint"> ({r.raw_name})</span>
+                    )}
+                  </td>
                   <td className="right">{fmt(r.amount)}</td>
                   <td>
                     {r.matched_receipt_id ? (

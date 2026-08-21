@@ -58,6 +58,28 @@ def _coerce_float(value) -> float | None:
 _ROOT_CATEGORY_NAME = "All Spending (Other By Default)"
 
 
+def _register_merchant(conn, raw_name: str, normalized: str) -> None:
+    existing = conn.execute(
+        "SELECT id FROM merchant_raw_names WHERE raw_name = ?", (raw_name,)
+    ).fetchone()
+    if existing:
+        return
+    merchant = conn.execute(
+        "SELECT id FROM merchants WHERE normalized_name = ?", (normalized,)
+    ).fetchone()
+    if merchant:
+        merchant_id = merchant["id"]
+    else:
+        conn.execute(
+            "INSERT INTO merchants (normalized_name) VALUES (?)", (normalized,)
+        )
+        merchant_id = conn.execute("SELECT last_insert_rowid()").fetchone()[0]
+    conn.execute(
+        "INSERT OR IGNORE INTO merchant_raw_names (raw_name, merchant_id) VALUES (?, ?)",
+        (raw_name, merchant_id),
+    )
+
+
 def _render_category_tree_for_prompt() -> str:
     """Recursive rendering of the category tree for LLM prompts. Uses
     indentation to show nesting at any depth. Skips the structural root
@@ -364,6 +386,8 @@ def categorize_transactions(conn, progress_callback=None) -> tuple[int, list[str
             batch_results.append(
                 {"raw_name": txn["raw_name"], "category": category, "normalized_merchant": normalized}
             )
+            if normalized:
+                _register_merchant(conn, txn["raw_name"], normalized)
         conn.commit()
 
         if progress_callback is not None:

@@ -18,7 +18,7 @@ from typing import Iterator
 from hungryhungry import config
 
 SCHEMA_PATH = Path(__file__).resolve().parent / "schema.sql"
-CURRENT_SCHEMA_VERSION = 10
+CURRENT_SCHEMA_VERSION = 11
 
 # Columns added after a table's initial CREATE TABLE IF NOT EXISTS shipped -
 # that statement is a no-op against an already-existing table, so a column
@@ -166,6 +166,38 @@ def _migrate_category_root(conn: sqlite3.Connection) -> None:
         )
 
 
+def _populate_merchant_db(conn: sqlite3.Connection) -> None:
+    """Auto-populates the merchants and merchant_raw_names tables from
+    existing bank transaction data.  Idempotent: only inserts raw_names not
+    already in the table."""
+    rows = conn.execute(
+        "SELECT DISTINCT raw_name, llm_normalized_merchant "
+        "FROM transactions WHERE raw_name IS NOT NULL"
+    ).fetchall()
+    for row in rows:
+        raw = row[0]
+        normalized = row[1] or raw
+        existing = conn.execute(
+            "SELECT id FROM merchant_raw_names WHERE raw_name = ?", (raw,)
+        ).fetchone()
+        if existing:
+            continue
+        merchant = conn.execute(
+            "SELECT id FROM merchants WHERE normalized_name = ?", (normalized,)
+        ).fetchone()
+        if merchant:
+            merchant_id = merchant[0]
+        else:
+            conn.execute(
+                "INSERT INTO merchants (normalized_name) VALUES (?)", (normalized,)
+            )
+            merchant_id = conn.execute("SELECT last_insert_rowid()").fetchone()[0]
+        conn.execute(
+            "INSERT INTO merchant_raw_names (raw_name, merchant_id) VALUES (?, ?)",
+            (raw, merchant_id),
+        )
+
+
 def backup_db_file(db_path: Path | None = None) -> Path | None:
     """Copies finance.db (+ its WAL/SHM sidecar files, if present) to a
     timestamped backup before a risky/bulk write - same pattern as
@@ -196,6 +228,7 @@ def init_db(db_path: Path | None = None) -> None:
         _backfill_brokerage_kind(conn)
         _migrate_custom_categories_table(conn)
         _migrate_category_root(conn)
+        _populate_merchant_db(conn)
         row = conn.execute("SELECT version FROM schema_version").fetchone()
         if row is None:
             conn.execute(

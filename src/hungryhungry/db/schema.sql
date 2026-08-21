@@ -268,6 +268,28 @@ CREATE TABLE IF NOT EXISTS receipt_items (
 
 CREATE INDEX IF NOT EXISTS idx_receipt_items_receipt_id ON receipt_items(receipt_id);
 
+CREATE TABLE IF NOT EXISTS merchants (
+    id INTEGER PRIMARY KEY,
+    normalized_name TEXT NOT NULL UNIQUE,
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS merchant_raw_names (
+    id INTEGER PRIMARY KEY,
+    raw_name TEXT NOT NULL UNIQUE,
+    merchant_id INTEGER NOT NULL REFERENCES merchants(id),
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS merchant_receipt_examples (
+    id INTEGER PRIMARY KEY,
+    merchant_id INTEGER NOT NULL REFERENCES merchants(id),
+    receipt_id INTEGER NOT NULL REFERENCES receipts(id),
+    ocr_text TEXT NOT NULL,
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE(merchant_id, receipt_id)
+);
+
 CREATE TABLE IF NOT EXISTS merchant_web_context (
     raw_name TEXT PRIMARY KEY,
     context TEXT,

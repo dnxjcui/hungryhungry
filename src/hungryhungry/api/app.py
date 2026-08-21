@@ -33,7 +33,7 @@ app.add_middleware(
 
 from hungryhungry.api.analytics_router import accounts_router, router as analytics_router
 from hungryhungry.api.batch_router import router as batch_router
-from hungryhungry.api.categories_router import router as categories_router, rules_router
+from hungryhungry.api.categories_router import router as categories_router, rules_router, merchants_router
 from hungryhungry.api.institutions_router import router as institutions_router
 from hungryhungry.api.plaid_link_router import router as plaid_link_router
 from hungryhungry.api.sync_router import router as sync_router
@@ -46,6 +46,7 @@ app.include_router(sync_router, prefix="/api")
 app.include_router(batch_router, prefix="/api")
 app.include_router(categories_router, prefix="/api")
 app.include_router(rules_router, prefix="/api")
+app.include_router(merchants_router, prefix="/api")
 app.include_router(transactions_router, prefix="/api")
 app.include_router(receipts_router, prefix="/api")
 app.include_router(institutions_router, prefix="/api")
