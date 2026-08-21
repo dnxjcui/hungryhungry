@@ -3,6 +3,8 @@ import pytest
 from hungryhungry import categories, config
 from hungryhungry.db import db_setup
 
+ROOT_NAME = "All Spending (Other By Default)"
+
 
 @pytest.fixture
 def db(tmp_path, monkeypatch):
@@ -15,10 +17,23 @@ def _child_names(parent: dict) -> set[str]:
     return {c["name"] for c in parent["children"]}
 
 
-def test_seeded_tree_has_food_with_groceries_and_dining(db):
-    tree = categories.get_category_tree()
-    food = next(c for c in tree if c["name"] == "Food")
+def _find(tree: list[dict], name: str) -> dict:
+    """Recursively find a node by name anywhere in the tree."""
+    for node in tree:
+        if node["name"] == name:
+            return node
+        found = _find(node.get("children", []), name)
+        if found is not None:
+            return found
+    return None
 
+
+def test_seeded_tree_has_root_with_food_groceries_and_dining(db):
+    tree = categories.get_category_tree()
+    root = _find(tree, ROOT_NAME)
+    assert root is not None
+    food = _find(tree, "Food")
+    assert food is not None
     assert _child_names(food) == {"Groceries", "Dining"}
 
 
@@ -34,14 +49,14 @@ def test_add_category_top_level_appears_in_tree(db):
     categories.add_category("Flights")
 
     tree = categories.get_category_tree()
-    assert any(c["name"] == "Flights" for c in tree)
+    assert _find(tree, "Flights") is not None
 
 
 def test_add_category_with_existing_parent_becomes_a_child(db):
     categories.add_category("Coffee Shops", parent_name="Food")
 
     tree = categories.get_category_tree()
-    food = next(c for c in tree if c["name"] == "Food")
+    food = _find(tree, "Food")
     assert "Coffee Shops" in _child_names(food)
 
 
@@ -49,7 +64,7 @@ def test_add_category_with_new_parent_creates_both(db):
     categories.add_category("Rideshare", parent_name="Transportation")
 
     tree = categories.get_category_tree()
-    transportation = next(c for c in tree if c["name"] == "Transportation")
+    transportation = _find(tree, "Transportation")
     assert "Rideshare" in _child_names(transportation)
 
 
@@ -67,26 +82,23 @@ def test_add_category_with_children_adds_parent_and_all_children(db):
     categories.add_category_with_children("Travel", ["Flights", "Hotels"])
 
     tree = categories.get_category_tree()
-    travel = next(c for c in tree if c["name"] == "Travel")
+    travel = _find(tree, "Travel")
     assert _child_names(travel) == {"Flights", "Hotels"}
 
 
 def _category_id(name: str) -> int:
     tree = categories.get_category_tree(include_inactive=True)
-    for parent in tree:
-        if parent["name"] == name:
-            return parent["id"]
-        for child in parent["children"]:
-            if child["name"] == name:
-                return child["id"]
-    raise AssertionError(f"{name} not found in tree")
+    node = _find(tree, name)
+    if node is None:
+        raise AssertionError(f"{name} not found in tree")
+    return node["id"]
 
 
 def test_deactivate_category_hides_it_from_active_tree_and_pick_list(db):
     categories.deactivate_category(_category_id("Groceries"))
 
     tree = categories.get_category_tree()
-    food = next(c for c in tree if c["name"] == "Food")
+    food = _find(tree, "Food")
     assert "Groceries" not in _child_names(food)
     assert "Groceries" not in categories.get_all_category_names()
 
@@ -95,8 +107,8 @@ def test_deactivate_category_still_shows_in_include_inactive_tree(db):
     categories.deactivate_category(_category_id("Groceries"))
 
     tree = categories.get_category_tree(include_inactive=True)
-    food = next(c for c in tree if c["name"] == "Food")
-    groceries = next(c for c in food["children"] if c["name"] == "Groceries")
+    food = _find(tree, "Food")
+    groceries = _find(food["children"], "Groceries")
     assert groceries["is_active"] is False
 
 
@@ -118,7 +130,7 @@ def test_deactivate_child_reassigns_usages_to_parent(db):
     assert txn["llm_category"] == "Food"
 
 
-def test_deactivate_top_level_reassigns_usages_to_other(db):
+def test_deactivate_top_level_reassigns_usages_to_root(db):
     with db_setup.get_connection() as conn:
         conn.execute("INSERT INTO accounts (name, type) VALUES ('Checking', 'checking')")
         conn.execute(
@@ -129,15 +141,15 @@ def test_deactivate_top_level_reassigns_usages_to_other(db):
 
     result = categories.deactivate_category(_category_id("Utilities"))
 
-    assert result["reassigned_to"] == "Other"
+    assert result["reassigned_to"] == ROOT_NAME
     with db_setup.get_connection() as conn:
         txn = conn.execute("SELECT llm_category FROM transactions").fetchone()
-    assert txn["llm_category"] == "Other"
+    assert txn["llm_category"] == ROOT_NAME
 
 
 def test_deactivate_category_cannot_deactivate_fallback(db):
     with pytest.raises(ValueError):
-        categories.deactivate_category(_category_id("Other"))
+        categories.deactivate_category(_category_id(ROOT_NAME))
 
 
 def test_deactivate_category_reassigns_merchant_rules_too(db):
@@ -221,12 +233,12 @@ def test_deactivate_parent_cascades_to_active_children(db):
 
     assert result["cascaded_children"] == 2  # Groceries, Dining
     tree = categories.get_category_tree(include_inactive=True)
-    food = next(c for c in tree if c["name"] == "Food")
+    food = _find(tree, "Food")
     assert food["is_active"] is False
     assert all(not c["is_active"] for c in food["children"])
 
 
-def test_deactivate_parent_reassigns_own_and_childrens_usages_to_other_not_to_parent(db):
+def test_deactivate_parent_reassigns_own_and_childrens_usages_to_root_not_to_parent(db):
     with db_setup.get_connection() as conn:
         conn.execute("INSERT INTO accounts (name, type) VALUES ('Checking', 'checking')")
         conn.execute(
@@ -240,16 +252,13 @@ def test_deactivate_parent_reassigns_own_and_childrens_usages_to_other_not_to_pa
 
     result = categories.deactivate_category(food_id)
 
-    assert result["reassigned_to"] == "Other"
-    assert result["transactions"] == 3  # Food's own row + both children's rows
+    assert result["reassigned_to"] == ROOT_NAME
+    assert result["transactions"] == 3
     with db_setup.get_connection() as conn:
         categories_used = {
             r["llm_category"] for r in conn.execute("SELECT llm_category FROM transactions").fetchall()
         }
-    # Everything lands on "Other", never on "Food" - Food is inactive too,
-    # so reassigning a child's usages into it would leave them pointed at
-    # a category that's also hidden from every pick-list.
-    assert categories_used == {"Other"}
+    assert categories_used == {ROOT_NAME}
 
 
 def test_reactivate_parent_cascades_back_only_the_children_it_deactivated(db):
@@ -262,7 +271,7 @@ def test_reactivate_parent_cascades_back_only_the_children_it_deactivated(db):
 
     assert result["cascaded_children"] == 1  # only Groceries
     tree = categories.get_category_tree(include_inactive=True)
-    food = next(c for c in tree if c["name"] == "Food")
+    food = _find(tree, "Food")
     assert food["is_active"] is True
     groceries = next(c for c in food["children"] if c["name"] == "Groceries")
     dining = next(c for c in food["children"] if c["name"] == "Dining")

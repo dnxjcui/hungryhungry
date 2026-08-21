@@ -103,6 +103,7 @@ def main() -> None:
         width=1280,
         height=860,
         js_api=_JsApi(),
+        text_select=True,
     )
     webview.start()
 

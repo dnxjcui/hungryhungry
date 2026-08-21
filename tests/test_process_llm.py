@@ -420,7 +420,7 @@ def test_categorize_transactions_uses_custom_categories_in_prompt(
 def test_suggest_categories_returns_llm_suggestions_excluding_existing(db_with_uncategorized_transactions):
     with db_setup.get_connection() as conn:
         conn.execute(
-            "UPDATE transactions SET llm_normalized_merchant = 'Merchant 0', llm_category = 'Other'"
+            "UPDATE transactions SET llm_normalized_merchant = 'Merchant 0', llm_category = 'All Spending (Other By Default)'"
         )
         conn.commit()
 
@@ -443,7 +443,7 @@ def test_suggest_categories_returns_llm_suggestions_excluding_existing(db_with_u
 def test_suggest_categories_nests_under_an_existing_top_level_category(db_with_uncategorized_transactions):
     with db_setup.get_connection() as conn:
         conn.execute(
-            "UPDATE transactions SET llm_normalized_merchant = 'Merchant 0', llm_category = 'Other'"
+            "UPDATE transactions SET llm_normalized_merchant = 'Merchant 0', llm_category = 'All Spending (Other By Default)'"
         )
         conn.commit()
 
@@ -461,7 +461,7 @@ def test_suggest_categories_nests_under_an_existing_top_level_category(db_with_u
 def test_suggest_categories_falls_back_to_top_level_for_bogus_parent(db_with_uncategorized_transactions):
     with db_setup.get_connection() as conn:
         conn.execute(
-            "UPDATE transactions SET llm_normalized_merchant = 'Merchant 0', llm_category = 'Other'"
+            "UPDATE transactions SET llm_normalized_merchant = 'Merchant 0', llm_category = 'All Spending (Other By Default)'"
         )
         conn.commit()
 

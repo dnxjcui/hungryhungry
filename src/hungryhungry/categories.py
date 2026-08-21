@@ -57,7 +57,7 @@ def find_matching_transaction_ids(conn, merchant_name: str, only_uncategorized: 
     return matches
 
 
-FALLBACK_CATEGORY = "Other"
+FALLBACK_CATEGORY = "All Spending (Other By Default)"
 
 
 def get_category_tree(include_inactive: bool = False) -> list[dict]:
@@ -125,18 +125,33 @@ def get_all_category_names(active_only: bool = True) -> list[str]:
 
 
 def get_top_level_ancestor(name: str) -> str:
-    """Walks up to the top of the tree - used for the Categorization page's
-    "group by parent" rollup. Returns `name` unchanged if it's already
-    top-level or unknown."""
+    """Walks up the tree to the root's direct child — the 'top-level
+    category' in the user's mental model (Food, Transportation, etc.).
+    Returns `name` unchanged if it's already top-level or unknown."""
     with db_setup.get_connection() as conn:
-        row = conn.execute(
-            "SELECT c.name, p.name AS parent_name FROM categories c "
-            "LEFT JOIN categories p ON p.id = c.parent_id WHERE c.name = ?",
-            (name,),
-        ).fetchone()
-    if row is None:
+        rows = {
+            r["name"]: (r["id"], r["parent_id"])
+            for r in conn.execute("SELECT id, name, parent_id FROM categories")
+        }
+    if name not in rows:
         return name
-    return row["parent_name"] or row["name"]
+    root_row = next(
+        ((n, r) for n, r in rows.items() if n == FALLBACK_CATEGORY), None
+    )
+    root_id = root_row[1][0] if root_row else None
+
+    current = name
+    while current in rows:
+        cat_id, parent_id = rows[current]
+        if parent_id is None or parent_id == root_id:
+            return current
+        parent_name = next(
+            (n for n, (cid, _) in rows.items() if cid == parent_id), None
+        )
+        if parent_name is None:
+            return current
+        current = parent_name
+    return name
 
 
 def add_category(name: str, parent_name: str | None = None) -> None:

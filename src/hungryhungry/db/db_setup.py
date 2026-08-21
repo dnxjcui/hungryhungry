@@ -18,7 +18,7 @@ from typing import Iterator
 from hungryhungry import config
 
 SCHEMA_PATH = Path(__file__).resolve().parent / "schema.sql"
-CURRENT_SCHEMA_VERSION = 8
+CURRENT_SCHEMA_VERSION = 9
 
 # Columns added after a table's initial CREATE TABLE IF NOT EXISTS shipped -
 # that statement is a no-op against an already-existing table, so a column
@@ -91,6 +91,81 @@ def _migrate_custom_categories_table(conn: sqlite3.Connection) -> None:
     conn.execute("DROP TABLE custom_categories")
 
 
+_ROOT_CATEGORY_NAME = "All Spending (Other By Default)"
+
+
+def _migrate_category_root(conn: sqlite3.Connection) -> None:
+    """Restructures the category tree so all categories sit under a single
+    root named 'All Spending (Other By Default)'.  Idempotent: no-ops once
+    the root already exists and owns every other category."""
+    root = conn.execute(
+        "SELECT id FROM categories WHERE name = ?", (_ROOT_CATEGORY_NAME,)
+    ).fetchone()
+
+    if root is None:
+        old_other = conn.execute(
+            "SELECT id FROM categories WHERE name = 'Other'"
+        ).fetchone()
+        if old_other:
+            root_id = old_other[0]
+            conn.execute(
+                "UPDATE categories SET name = ? WHERE id = ?",
+                (_ROOT_CATEGORY_NAME, root_id),
+            )
+            for tbl, col in [
+                ("transactions", "llm_category"),
+                ("receipt_items", "category"),
+                ("merchant_category_rules", "category"),
+            ]:
+                conn.execute(
+                    f"UPDATE {tbl} SET {col} = ? WHERE {col} = 'Other'",
+                    (_ROOT_CATEGORY_NAME,),
+                )
+        else:
+            conn.execute(
+                "INSERT INTO categories (name) VALUES (?)", (_ROOT_CATEGORY_NAME,)
+            )
+            root_id = conn.execute("SELECT last_insert_rowid()").fetchone()[0]
+    else:
+        root_id = root[0]
+
+    conn.execute(
+        "UPDATE categories SET parent_id = ? "
+        "WHERE parent_id IS NULL AND id != ?",
+        (root_id, root_id),
+    )
+
+    normalizations = {
+        "Food - Groceries": "Groceries",
+        "Food-Dining": "Dining",
+        "Food-Groceries": "Groceries",
+    }
+    for wrong, right in normalizations.items():
+        conn.execute(
+            "UPDATE receipt_items SET category = ? WHERE category = ?",
+            (right, wrong),
+        )
+        conn.execute(
+            "UPDATE transactions SET llm_category = ? WHERE llm_category = ?",
+            (right, wrong),
+        )
+
+    orphan_cats = conn.execute(
+        "SELECT DISTINCT llm_category AS cat FROM transactions "
+        "WHERE llm_category IS NOT NULL AND llm_category NOT IN "
+        "(SELECT name FROM categories) "
+        "UNION "
+        "SELECT DISTINCT category AS cat FROM receipt_items "
+        "WHERE category IS NOT NULL AND category NOT IN "
+        "(SELECT name FROM categories)"
+    ).fetchall()
+    for row in orphan_cats:
+        conn.execute(
+            "INSERT OR IGNORE INTO categories (name, parent_id) VALUES (?, ?)",
+            (row[0], root_id),
+        )
+
+
 def backup_db_file(db_path: Path | None = None) -> Path | None:
     """Copies finance.db (+ its WAL/SHM sidecar files, if present) to a
     timestamped backup before a risky/bulk write - same pattern as
@@ -120,6 +195,7 @@ def init_db(db_path: Path | None = None) -> None:
         _apply_added_columns(conn)
         _backfill_brokerage_kind(conn)
         _migrate_custom_categories_table(conn)
+        _migrate_category_root(conn)
         row = conn.execute("SELECT version FROM schema_version").fetchone()
         if row is None:
             conn.execute(

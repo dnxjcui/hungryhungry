@@ -55,9 +55,13 @@ def _coerce_float(value) -> float | None:
     return None
 
 
+_ROOT_CATEGORY_NAME = "All Spending (Other By Default)"
+
+
 def _render_category_tree_for_prompt() -> str:
     """Recursive rendering of the category tree for LLM prompts. Uses
-    indentation to show nesting at any depth."""
+    indentation to show nesting at any depth. Skips the structural root
+    node and renders its children as the top level."""
     tree = categories.get_category_tree(include_inactive=True)
     lines: list[str] = []
 
@@ -66,6 +70,9 @@ def _render_category_tree_for_prompt() -> str:
         for node in nodes:
             active_children = [c for c in node.get("children", []) if c["is_active"]]
             if not node["is_active"]:
+                _render(active_children, depth)
+                continue
+            if node["name"] == _ROOT_CATEGORY_NAME:
                 _render(active_children, depth)
                 continue
             if active_children:
@@ -354,7 +361,14 @@ def suggest_categories(sample_size: int = 60) -> list[dict]:
 
     sample = [dict(r) for r in rows]
     existing_names = set(categories.get_all_category_names())
-    top_level_names = [p["name"] for p in categories.get_category_tree()]
+    tree = categories.get_category_tree()
+    top_level_names = []
+    for node in tree:
+        if node["name"] == _ROOT_CATEGORY_NAME:
+            top_level_names = [c["name"] for c in node.get("children", [])]
+            break
+    if not top_level_names:
+        top_level_names = [n["name"] for n in tree]
     system_prompt = SUGGEST_CATEGORIES_SYSTEM_PROMPT_TEMPLATE.format(
         category_tree=_render_category_tree_for_prompt(),
         top_level_names=", ".join(f'"{n}"' for n in top_level_names),
@@ -700,7 +714,7 @@ def parse_receipts(conn) -> tuple[int, list[str]]:
             has_discrepancy,
         ]
         if purchase_date:
-            update_fields += ", date=?, date_source='llm'"
+            update_fields += ", date=?, date_source='ocr'"
             update_params.append(purchase_date)
         update_fields += ", updated_at=CURRENT_TIMESTAMP WHERE id=?"
         update_params.append(row["id"])
@@ -828,7 +842,7 @@ def parse_single_receipt(conn, receipt_id: int, keep_alive: str | None = None) -
         has_discrepancy,
     ]
     if purchase_date:
-        update_fields += ", date=?, date_source='llm'"
+        update_fields += ", date=?, date_source='ocr'"
         params.append(purchase_date)
     update_fields += ", updated_at=CURRENT_TIMESTAMP WHERE id=?"
     params.append(receipt_id)

@@ -343,3 +343,42 @@ their per-item categories are authoritative.
 Receipt-matched transactions show a read-only category label in the transaction
 browser (italic, no dropdown) since their categorization comes from the receipt
 items, not the merchant rule.
+
+## 2026-08-20 — Merchant DB + deterministic receipt matching (planned)
+
+Current matching is 70% amount + 30% fuzzy merchant name, which produces
+false matches (e.g. "Lan City Noodle Bar" matched to an Amazon receipt by
+amount alone). Redesign:
+
+**Three new tables:**
+- `merchants` — one row per normalized merchant name (auto-populated from
+  `llm_normalized_merchant`). Display/grouping key.
+- `merchant_raw_names` — maps each raw bank name (e.g. "AMZN MKTP US*1A2B3C")
+  to its normalized merchant. Source of truth from bank data.
+- `merchant_receipt_examples` — full OCR text of user-verified receipts per
+  merchant, used as few-shot examples for the LLM resolution harness.
+
+**Receipt merchant resolution (the one fuzzy step):**
+1. LLM extracts merchant from OCR text (existing).
+2. Fuzzy-match against `merchants.normalized_name` → top 3 candidates.
+3. For each candidate, pull up to 1 stored receipt example (full OCR).
+4. Second LLM call: "Given this OCR text and these example receipts for
+   [Amazon], [IKEA], [Target], which merchant is this receipt from?"
+   Compares receipt structures, not just names.
+5. Store resolved merchant on receipt as `bank_merchant`.
+6. User can correct via UI → correction saved as new example.
+7. Future: add web search tool so LLM can look up unknown merchants.
+
+**Matching (after resolution):** `bank_merchant` exact match + amount
+tolerance + date window. No fuzzy scoring.
+
+**UI:** Merchant grouping table under categorization — click normalized name
+to see/edit raw bank names. Show raw bank name in grey next to normalized
+name in transaction rows.
+
+## 2026-08-20 — Category restructure
+
+"Other" renamed to "All Spending (Other By Default)" and made the single
+root node. All current top-level categories (Food, Entertainment, Health,
+Housing, Income, etc.) become its children. This gives the tree a proper
+single-root structure instead of N sibling roots.

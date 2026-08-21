@@ -88,7 +88,7 @@ export default function TreeContextMenu({
     }
   };
 
-  const isOther = node.name === "Other";
+  const isRoot = node.name === "All Spending (Other By Default)";
 
   if (mode === "add") {
     return (
@@ -143,7 +143,7 @@ export default function TreeContextMenu({
       >
         Add child category
       </button>
-      {!isOther && (
+      {!isRoot && (
         <button
           className="ctx-item"
           onClick={() => {
@@ -154,7 +154,7 @@ export default function TreeContextMenu({
           Rename
         </button>
       )}
-      {!isOther && node.is_active && (
+      {!isRoot && node.is_active && (
         <button className="ctx-item ctx-danger" onClick={handleDeactivate}>
           Deactivate
         </button>

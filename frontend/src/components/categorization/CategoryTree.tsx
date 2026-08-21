@@ -3,6 +3,7 @@ import { apiPost } from "../../api/client";
 import type { CategoryNode } from "../../types";
 import "./CategoryTree.css";
 
+const ROOT_NAME = "All Spending (Other By Default)";
 const NODE_H = 32;
 const V_GAP = 48;
 const H_PAD = 12;
@@ -138,7 +139,7 @@ export default function CategoryTree({
 
   const handleClick = useCallback(
     async (node: CategoryNode) => {
-      if (node.name === "Other") return;
+      if (node.name === ROOT_NAME) return;
       const endpoint = node.is_active
         ? `/categories/${node.id}/deactivate`
         : `/categories/${node.id}/reactivate`;
@@ -178,11 +179,11 @@ export default function CategoryTree({
 
   function renderNodes(pos: Positioned): React.ReactElement[] {
     const nodes: React.ReactElement[] = [];
-    const isOther = pos.node.name === "Other";
+    const isRoot = pos.node.name === ROOT_NAME;
     const cls = [
       "tree-node",
       pos.node.is_active ? "active" : "inactive",
-      isOther ? "root" : "",
+      isRoot ? "root" : "",
     ]
       .filter(Boolean)
       .join(" ");
@@ -195,7 +196,7 @@ export default function CategoryTree({
         onClick={() => handleClick(pos.node)}
         onContextMenu={(e) => handleContextMenu(e, pos.node)}
         className={cls}
-        style={{ cursor: isOther ? "default" : "pointer" }}
+        style={{ cursor: isRoot ? "default" : "pointer" }}
       >
         <rect x={pos.x} y={pos.y} width={pos.w} height={NODE_H} rx={6} />
         <text
@@ -205,7 +206,7 @@ export default function CategoryTree({
           textAnchor="middle"
           style={{ fontSize: `${fontSize}px` }}
         >
-          {pos.node.name}
+          {isRoot ? "All Spending" : pos.node.name}
         </text>
       </g>,
     );

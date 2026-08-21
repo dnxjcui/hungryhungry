@@ -44,7 +44,7 @@ export default function CategoryPieChart({ data }: Props) {
             borderRadius: "var(--radius-sm)",
             color: "var(--text-primary)",
           }}
-          formatter={(v: number) => [fmt(v), "Spend"]}
+          formatter={(v: number, name: string) => [fmt(v), name]}
         />
         <Legend
           verticalAlign="bottom"
