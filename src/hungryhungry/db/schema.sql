@@ -268,6 +268,12 @@ CREATE TABLE IF NOT EXISTS receipt_items (
 
 CREATE INDEX IF NOT EXISTS idx_receipt_items_receipt_id ON receipt_items(receipt_id);
 
+CREATE TABLE IF NOT EXISTS merchant_web_context (
+    raw_name TEXT PRIMARY KEY,
+    context TEXT,
+    searched_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
 CREATE TABLE IF NOT EXISTS batch_runs (
     id INTEGER PRIMARY KEY,
     run_type TEXT NOT NULL CHECK (run_type IN ('plaid_sync', 'llm_batch', 'nightly_full')),

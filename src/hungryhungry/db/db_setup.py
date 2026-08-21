@@ -18,7 +18,7 @@ from typing import Iterator
 from hungryhungry import config
 
 SCHEMA_PATH = Path(__file__).resolve().parent / "schema.sql"
-CURRENT_SCHEMA_VERSION = 9
+CURRENT_SCHEMA_VERSION = 10
 
 # Columns added after a table's initial CREATE TABLE IF NOT EXISTS shipped -
 # that statement is a no-op against an already-existing table, so a column

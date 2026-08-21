@@ -21,7 +21,7 @@ import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from hungryhungry import categories, config, llm_client, matching, ocr, receipt_watcher
+from hungryhungry import categories, config, llm_client, matching, ocr, receipt_watcher, web_search
 from hungryhungry.db import db_setup
 from hungryhungry.llm_client import LLMJSONError
 from hungryhungry.logging_setup import get_logger
@@ -86,10 +86,45 @@ def _render_category_tree_for_prompt() -> str:
     return "\n".join(lines)
 
 
-def _build_categorization_prompt() -> str:
+def _get_category_examples(conn, max_per_cat: int = 5) -> str:
+    rows = conn.execute(
+        "SELECT llm_category, llm_normalized_merchant FROM active_transactions "
+        "WHERE llm_category IS NOT NULL AND llm_normalized_merchant IS NOT NULL "
+        "ORDER BY llm_category"
+    ).fetchall()
+
+    examples: dict[str, list[str]] = {}
+    for row in rows:
+        cat = row["llm_category"]
+        merchant = row["llm_normalized_merchant"]
+        if cat not in examples:
+            examples[cat] = []
+        if merchant not in examples[cat] and len(examples[cat]) < max_per_cat:
+            examples[cat].append(merchant)
+
+    if not examples:
+        return ""
+
+    lines = ["\nExamples of how transactions have been categorized so far:"]
+    for cat in sorted(examples):
+        merchants = ", ".join(examples[cat])
+        lines.append(f'  "{cat}": {merchants}')
+    return "\n".join(lines)
+
+
+def _build_categorization_prompt(conn, web_context: dict[str, str] | None = None) -> str:
     """Rebuilt on every call (not a module-level constant) so a category the
     user just added via the Categorization page is immediately available on
     the next categorization run, no restart."""
+    examples = _get_category_examples(conn)
+
+    web_section = ""
+    if web_context:
+        lines = ["\nFor context about some merchants (from web search):"]
+        for name, ctx in web_context.items():
+            lines.append(f'  "{name}": {ctx[:200]}')
+        web_section = "\n".join(lines)
+
     return f"""You are a personal finance transaction categorizer.
 You will be given a JSON array of bank transactions, each with an id, a raw
 merchant name, an amount, and a date.
@@ -107,7 +142,8 @@ confident about; use the parent name only when you can't tell which child
 applies (e.g. "Amazon" alone, with no further detail, could be almost
 anything - use the general parent, not a guessed child):
 {_render_category_tree_for_prompt()}
-
+{examples}
+{web_section}
 For each transaction, determine:
 - category: a name from the list above (parent OR child)
 - normalized_merchant: a clean, human-readable merchant name (e.g.
@@ -152,7 +188,7 @@ explanation:
 """
 
 
-def _build_receipt_parse_prompt(*, emphasize_completeness: bool = False) -> str:
+def _build_receipt_parse_prompt(*, emphasize_completeness: bool = False, category_examples: str = "") -> str:
     completeness_warning = ""
     if emphasize_completeness:
         completeness_warning = """
@@ -189,6 +225,7 @@ replace that transaction's single category with a real per-item breakdown
 (e.g. an Amazon order containing both laundry detergent and ramen should be
 split into their own categories, not left as one "Shopping" lump):
 {_render_category_tree_for_prompt()}
+{category_examples}
 
 Respond with ONLY a JSON object of this exact shape, no markdown, no
 explanation:
@@ -288,12 +325,14 @@ def categorize_transactions(conn, progress_callback=None) -> tuple[int, list[str
     if updated and progress_callback is not None:
         progress_callback(updated, total, [])  # resolved via rules, not a fresh LLM batch
 
-    system_prompt = _build_categorization_prompt()
-
     while True:
         batch = _fetch_uncategorized_batch(conn, BATCH_SIZE)
         if not batch:
             break
+
+        raw_names = list({txn["raw_name"] for txn in batch})
+        web_context = web_search.search_merchants_batch(conn, raw_names)
+        system_prompt = _build_categorization_prompt(conn, web_context)
 
         user_prompt = json.dumps(batch)
         try:
@@ -605,8 +644,9 @@ def parse_receipts(conn) -> tuple[int, list[str]]:
         "WHERE ocr_completed_at IS NOT NULL AND llm_processed = 0 AND is_removed = 0"
     ).fetchall()
 
-    system_prompt = _build_receipt_parse_prompt()
-    retry_system_prompt = _build_receipt_parse_prompt(emphasize_completeness=True)
+    cat_examples = _get_category_examples(conn)
+    system_prompt = _build_receipt_parse_prompt(category_examples=cat_examples)
+    retry_system_prompt = _build_receipt_parse_prompt(emphasize_completeness=True, category_examples=cat_examples)
     for row in rows:
         user_prompt = json.dumps(
             {"pass1_text": row["ocr_text_pass1"] or "", "pass2_text": row["ocr_text_pass2"] or ""}
@@ -759,7 +799,8 @@ def parse_single_receipt(conn, receipt_id: int, keep_alive: str | None = None) -
     if row is None:
         return
 
-    system_prompt = _build_receipt_parse_prompt()
+    cat_examples = _get_category_examples(conn)
+    system_prompt = _build_receipt_parse_prompt(category_examples=cat_examples)
     user_prompt = json.dumps(
         {"pass1_text": row["ocr_text_pass1"] or "", "pass2_text": row["ocr_text_pass2"] or ""}
     )
@@ -771,7 +812,7 @@ def parse_single_receipt(conn, receipt_id: int, keep_alive: str | None = None) -
         return
 
     if _extraction_looks_incomplete(response):
-        retry_system_prompt = _build_receipt_parse_prompt(emphasize_completeness=True)
+        retry_system_prompt = _build_receipt_parse_prompt(emphasize_completeness=True, category_examples=cat_examples)
         try:
             retry_response = llm_client.chat_json(retry_system_prompt, user_prompt)
         except LLMJSONError:

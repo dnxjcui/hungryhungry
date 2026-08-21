@@ -7,6 +7,12 @@ from hungryhungry.db import db_setup
 from hungryhungry.llm_client import LLMJSONError
 
 
+@pytest.fixture(autouse=True)
+def _mock_web_search():
+    with patch("hungryhungry.process_llm.web_search.search_merchants_batch", return_value={}):
+        yield
+
+
 @pytest.fixture
 def db_with_receipt(tmp_path, monkeypatch):
     monkeypatch.setattr(config, "DB_PATH", tmp_path / "test.db")

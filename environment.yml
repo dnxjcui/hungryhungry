@@ -26,3 +26,4 @@ dependencies:
       - pillow-heif
       - pywebview
       - PyMuPDF
+      - duckduckgo_search
