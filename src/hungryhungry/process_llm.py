@@ -217,91 +217,101 @@ explanation:
 """
 
 
-def _build_receipt_parse_prompt(*, emphasize_completeness: bool = False, category_examples: str = "") -> str:
+EXTRACTION_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "merchant_name": {"type": "string"},
+        "purchase_date": {"type": ["string", "null"]},
+        "total": {"type": "number"},
+        "subtotal": {"type": ["number", "null"]},
+        "tax": {"type": ["number", "null"]},
+        "items_pass1": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "name": {"type": "string"},
+                    "price": {"type": "number"},
+                    "quantity": {"type": "integer"},
+                },
+                "required": ["name", "price", "quantity"],
+            },
+        },
+        "items_pass2": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "name": {"type": "string"},
+                    "price": {"type": "number"},
+                    "quantity": {"type": "integer"},
+                },
+                "required": ["name", "price", "quantity"],
+            },
+        },
+    },
+    "required": ["merchant_name", "purchase_date", "total", "subtotal", "tax",
+                  "items_pass1", "items_pass2"],
+}
+
+CATEGORIZATION_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "items": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "name": {"type": "string"},
+                    "category": {"type": "string"},
+                    "suggested_category": {"type": ["string", "null"]},
+                },
+                "required": ["name", "category"],
+            },
+        },
+    },
+    "required": ["items"],
+}
+
+
+def _build_extraction_prompt(*, emphasize_completeness: bool = False) -> str:
     completeness_warning = ""
     if emphasize_completeness:
         completeness_warning = """
 A PREVIOUS ATTEMPT AT THIS EXACT RECEIPT MISSED ITEMS - the items it
-extracted didn't add up to the receipt's own subtotal, meaning at least one
-real item was skipped. Re-read the ENTIRE text from top to bottom before
-answering. Do not stop after the first few items just because they look
-like a complete order - a receipt can and often does have many line items,
-including ones separated by shipping/seller info or page breaks in between.
+extracted didn't add up to the receipt's own subtotal. Re-read the ENTIRE
+text from top to bottom. Do not stop after the first few items.
 """
     return f"""You will be given two independent OCR text extractions (pass 1
-and pass 2) of the same physical paper receipt. They may disagree in places
-due to OCR errors - do not try to reconcile them, parse EACH pass
+and pass 2) of the same physical paper receipt. Parse EACH pass
 independently into its own list of line items.
 
-IMPORTANT - extract EVERY line item that was actually purchased, however
-many there are. Read the entire text before responding; do not stop early
-or summarize/collapse multiple items into one just because a receipt is
-long. Missing an item is a real bug that silently under-counts the user's
-spending - when in doubt, include a line rather than drop it.
+Extract EVERY purchased item. Only include ACTUAL PURCHASED PRODUCTS - not
+shipping addresses, order numbers, subtotal/total/tax lines, or metadata.
 
-IMPORTANT - only extract ACTUAL PURCHASED PRODUCTS. Do NOT include any of
-the following as line items: shipping addresses, billing addresses, order
-numbers, tracking numbers, delivery instructions, subtotal lines, total
-lines, tax lines, payment method info, seller info, or any other metadata
-that is not a product the customer bought. A line with a dollar amount
-next to it is NOT automatically a purchased item - the subtotal line has
-a dollar amount too, but it is metadata, not a product.
+Item prices must be PRE-TAX (the sticker/menu price). Report tax separately.
 {completeness_warning}
-IMPORTANT - item prices must always be the PRE-TAX price printed next to
-each item (the sticker/menu price), in BOTH passes, even if the receipt's
-final total includes tax. Do not distribute or add tax into any item's
-price - report tax separately via the "tax" field below instead. This
-matters because two OCR passes of the same item are compared against each
-other afterward, and reporting tax-inclusive on one item but not the other
-would look like a genuine price disagreement when it isn't one.
+"purchase_date": the actual purchase date in YYYY-MM-DD, or null. If two
+dates appear, prefer the earlier one. "total": final amount paid (tax
+included). "subtotal": pre-tax sum as printed, or null. "tax": tax amount
+as printed, or null. Empty list for an unreadable pass.
 
-For each item, assign a "category" from this tree — you MUST use one of the
-EXACT category names listed below (parent OR child). NEVER invent a new
-category name. If no existing category fits perfectly, use the closest
-parent category. You may optionally also include a "suggested_category"
-field with a more specific name you think would be useful — this will NOT
-be used as the item's category, only tracked as a suggestion for the user
-to consider adding later.
+Example input:
+{{"pass1_text": "TRADER JOE'S #123\\n08/15/2026\\nBANANAS  $1.99\\nALMOND MILK  $3.49\\nSubtotal  $5.48\\nTax  $0.46\\nTotal  $5.94", "pass2_text": "TRADER JOE'S #123\\n08/15/2026\\nBANANAS  $1.99\\nALMOND MILK  $3.49\\nSubtotal  $5.48\\nTax  $0.46\\nTotal  $5.94"}}
+
+Example output:
+{{"merchant_name": "Trader Joe's", "purchase_date": "2026-08-15", "total": 5.94, "subtotal": 5.48, "tax": 0.46, "items_pass1": [{{"name": "Bananas", "price": 1.99, "quantity": 1}}, {{"name": "Almond Milk", "price": 3.49, "quantity": 1}}], "items_pass2": [{{"name": "Bananas", "price": 1.99, "quantity": 1}}, {{"name": "Almond Milk", "price": 3.49, "quantity": 1}}]}}"""
+
+
+def _build_categorization_prompt_receipt(category_examples: str = "") -> str:
+    return f"""You will be given a list of purchased item names from a receipt.
+Assign each item a "category" from the tree below. Use EXACT category names
+only. If nothing fits, use the closest parent. Optionally add a
+"suggested_category" for a more specific name the user might want to add.
 
 Available categories:
 {_render_category_tree_for_prompt()}
-{category_examples}
-
-Respond with ONLY a JSON object of this exact shape, no markdown, no
-explanation:
-{{
-  "merchant_name": "<string>",
-  "purchase_date": "<YYYY-MM-DD or null>",
-  "total": <number>,
-  "subtotal": <number or null>,
-  "tax": <number or null>,
-  "items_pass1": [{{"name": "<string>", "price": <number>, "quantity": <integer>, "category": "<string>", "suggested_category": "<string or null>"}}, ...],
-  "items_pass2": [{{"name": "<string>", "price": <number>, "quantity": <integer>, "category": "<string>", "suggested_category": "<string or null>"}}, ...]
-}}
-"purchase_date" is the date the purchase was made (NOT a return window, NOT
-a delivery date, NOT an invoice generation/print date - the actual
-order/purchase date), in YYYY-MM-DD format, or null if no purchase date is
-visible. IMPORTANT: if the receipt shows two dates, the EARLIER one is
-almost always the purchase date and the later one is the invoice/print
-date - always prefer the earlier date. "total" is the
-final amount actually paid (tax included, if the receipt shows one).
-"subtotal" is the pre-tax sum of all items as printed on the receipt (e.g.
-an "Item(s) Subtotal" or "Subtotal" line), or null if the receipt doesn't
-show one - used to sanity-check that every item was actually extracted, so
-report it whenever it's printed. "tax" is the tax amount printed on the
-receipt (e.g. on a "Tax" or "Sales Tax" line), or null if the receipt shows
-no tax. Only include actually purchased line items in
-items_pass1/items_pass2 - exclude subtotal/tax/total lines from those
-arrays (tax is reported once via the "tax" field, not as a line item). If
-a pass's text is empty or unreadable, return an empty list for that pass.
-
-VERIFICATION: you have a sum_numbers tool available. BEFORE returning your
-final JSON, call sum_numbers with ALL item prices (price * quantity for
-each item) from your items_pass1 list. The result MUST match the subtotal
-(if reported) or the total minus tax. If it does not match, re-examine
-your items - you likely included a non-item (address, subtotal line) or
-missed/mispriced an item.
-"""
+{category_examples}"""
 
 
 @dataclass
@@ -429,6 +439,98 @@ def categorize_transactions(conn, progress_callback=None) -> tuple[int, list[str
             break  # last page
 
     return updated, errors
+
+
+_RAW_MERCHANT_PATTERN = re.compile(
+    r"[*#]|\d{5,}|^(TST|SQ|SQU|PAYPAL|PP)\s*[*]",
+    re.IGNORECASE,
+)
+
+
+def _looks_raw(name: str) -> bool:
+    """True if a merchant name looks like an un-normalized Plaid raw name."""
+    return bool(_RAW_MERCHANT_PATTERN.search(name))
+
+
+_NORMALIZE_PROMPT = """You will be given a JSON array of raw bank transaction
+merchant names. For each one, return a clean, human-readable merchant name.
+
+Rules:
+- Strip codes, IDs, asterisks, location suffixes (e.g. "SQ *TRADER JOES #123"
+  → "Trader Joe's", "AMAZON MKTPL*5A80890W2" → "Amazon")
+- Use proper capitalization and the merchant's real name
+- If you can't determine the real name, clean up what's there as best you can
+
+{web_section}
+
+Respond with ONLY a JSON object:
+{{"results": [{{"raw_name": "<original>", "normalized": "<clean name>"}}, ...]}}
+"""
+
+
+def renormalize_merchants(progress_callback=None):
+    """Re-normalizes merchant names that look like raw Plaid strings.
+    progress_callback(raw, normalized, done, total) is called per merchant."""
+    with db_setup.get_connection() as conn:
+        rows = conn.execute(
+            "SELECT DISTINCT raw_name, llm_normalized_merchant "
+            "FROM active_transactions "
+            "WHERE llm_category IS NOT NULL"
+        ).fetchall()
+
+    candidates = []
+    for r in rows:
+        raw = r["raw_name"]
+        normalized = r["llm_normalized_merchant"]
+        if not normalized or _looks_raw(normalized) or normalized == raw:
+            candidates.append(raw)
+
+    if not candidates:
+        return {"updated": 0, "candidates": 0}
+
+    with db_setup.get_connection() as conn:
+        web_context = web_search.search_merchants_batch(conn, candidates)
+        web_section = ""
+        if web_context:
+            lines = ["For context about some merchants (from web search):"]
+            for name, ctx in web_context.items():
+                lines.append(f'  "{name}": {ctx[:200]}')
+            web_section = "\n".join(lines)
+
+        updated = 0
+        done = 0
+        total = len(candidates)
+        for i in range(0, total, BATCH_SIZE):
+            batch = candidates[i : i + BATCH_SIZE]
+            prompt = _NORMALIZE_PROMPT.format(web_section=web_section)
+            user_prompt = json.dumps(batch)
+            try:
+                response = llm_client.chat_json(prompt, user_prompt)
+            except LLMJSONError:
+                done += len(batch)
+                continue
+
+            for result in response.get("results", []):
+                raw = result.get("raw_name", "")
+                normalized = result.get("normalized", "")
+                done += 1
+                if not raw or not normalized or _looks_raw(normalized):
+                    if progress_callback:
+                        progress_callback(raw, None, done, total)
+                    continue
+                conn.execute(
+                    "UPDATE transactions SET llm_normalized_merchant=?, "
+                    "updated_at=CURRENT_TIMESTAMP "
+                    "WHERE raw_name=?",
+                    (normalized, raw),
+                )
+                _register_merchant(conn, raw, normalized)
+                updated += 1
+                if progress_callback:
+                    progress_callback(raw, normalized, done, total)
+            conn.commit()
+
+    return {"updated": updated, "candidates": total}
 
 
 def suggest_categories(sample_size: int = 60) -> list[dict]:
@@ -722,30 +824,66 @@ def _items_match_total(response: dict) -> tuple[bool, str]:
     )
 
 
-def _call_llm_with_tools(system_prompt: str, user_prompt: str) -> dict:
-    """Tries tool-use chat (so the LLM can self-check sums via sum_numbers),
-    falls back to plain chat_json on any failure."""
+def _categorize_extracted_items(
+    response: dict, cat_examples: str,
+) -> dict:
+    """Call 2: categorize the extracted items using the category tree."""
+    items_pass1 = response.get("items_pass1", [])
+    items_pass2 = response.get("items_pass2", [])
+    all_names = list({
+        (item.get("name", "") if isinstance(item, dict) else str(item))
+        for item in items_pass1 + items_pass2
+        if (item.get("name") if isinstance(item, dict) else item)
+    })
+    if not all_names:
+        return response
+
+    cat_prompt = _build_categorization_prompt_receipt(category_examples=cat_examples)
+    user_prompt = json.dumps({"items": all_names})
     try:
-        return llm_client.chat_json_with_tools(system_prompt, user_prompt)
-    except Exception:
-        return llm_client.chat_json(system_prompt, user_prompt)
+        cat_response = llm_client.chat_json(
+            cat_prompt, user_prompt, json_schema=CATEGORIZATION_SCHEMA,
+        )
+    except LLMJSONError:
+        return response
+
+    cat_map: dict[str, dict] = {}
+    for entry in cat_response.get("items", []):
+        if isinstance(entry, str):
+            continue
+        name = entry.get("name", "")
+        if name:
+            cat_map[name.lower()] = entry
+
+    for items_list in (items_pass1, items_pass2):
+        for item in items_list:
+            if not isinstance(item, dict):
+                continue
+            lookup = cat_map.get(item.get("name", "").lower(), {})
+            item["category"] = lookup.get("category", categories.FALLBACK_CATEGORY)
+            item["suggested_category"] = lookup.get("suggested_category")
+
+    return response
 
 
 def _parse_receipt_response(
-    system_prompt: str, user_prompt: str, receipt_id: int, cat_examples: str,
+    user_prompt: str, receipt_id: int, cat_examples: str,
 ) -> tuple[dict, list[str]]:
-    """Parses a receipt with post-check verification and retry.
+    """Two-call receipt parsing: extraction then categorization.
     Returns (response, warnings)."""
     warnings: list[str] = []
 
-    response = llm_client.chat_json(system_prompt, user_prompt)
+    extraction_prompt = _build_extraction_prompt()
+    response = llm_client.chat_json(
+        extraction_prompt, user_prompt, json_schema=EXTRACTION_SCHEMA,
+    )
 
     if _extraction_looks_incomplete(response):
-        retry_prompt = _build_receipt_parse_prompt(
-            emphasize_completeness=True, category_examples=cat_examples
-        )
+        retry_prompt = _build_extraction_prompt(emphasize_completeness=True)
         try:
-            retry_response = llm_client.chat_json(retry_prompt, user_prompt)
+            retry_response = llm_client.chat_json(
+                retry_prompt, user_prompt, json_schema=EXTRACTION_SCHEMA,
+            )
         except LLMJSONError:
             retry_response = None
         if retry_response is not None:
@@ -762,25 +900,28 @@ def _parse_receipt_response(
 
     matches, detail = _items_match_total(response)
     if not matches:
-        logger.warning(f"Receipt {receipt_id}: item sum mismatch ({detail}), retrying with hint and tools")
+        logger.warning(f"Receipt {receipt_id}: item sum mismatch ({detail}), retrying with hint")
         items_sum_val = max(
             _items_sum(response.get("items_pass1", [])),
             _items_sum(response.get("items_pass2", [])),
         )
         receipt_total = _coerce_float(response.get("total")) or 0
-        hint_prompt = (
-            f"Your previous extraction had items summing to ${items_sum_val:.2f} "
-            f"but the receipt total is ${receipt_total:.2f}. This means you likely "
-            f"included a non-product line (shipping address, subtotal) as an item, "
-            f"or mispriced/missed an item. Re-extract ONLY actual purchased products."
-        )
+        tax = _coerce_float(response.get("tax")) or 0
+        expected = receipt_total - tax
         hint_user = json.dumps({
             "pass1_text": json.loads(user_prompt)["pass1_text"],
             "pass2_text": json.loads(user_prompt)["pass2_text"],
-            "correction_hint": hint_prompt,
+            "correction_hint": (
+                f"The receipt total is ${receipt_total:.2f} and tax is ${tax:.2f}, "
+                f"so items should sum to approximately ${expected:.2f}. "
+                f"You extracted items summing to ${items_sum_val:.2f}. "
+                f"Please re-read the OCR text carefully."
+            ),
         })
         try:
-            retry2 = _call_llm_with_tools(system_prompt, hint_user)
+            retry2 = llm_client.chat_json(
+                extraction_prompt, hint_user, json_schema=EXTRACTION_SCHEMA,
+            )
         except LLMJSONError:
             retry2 = None
         if retry2 is not None:
@@ -814,6 +955,8 @@ def _parse_receipt_response(
                     f"({detail2}) — flagged for manual review"
                 )
 
+    response = _categorize_extracted_items(response, cat_examples)
+
     return response, warnings
 
 
@@ -839,7 +982,7 @@ def _extraction_looks_incomplete(response: dict) -> bool:
     return covered < subtotal - tolerance
 
 
-def parse_receipts(conn) -> tuple[int, list[str]]:
+def parse_receipts(conn, step_callback=None) -> tuple[int, list[str]]:
     processed = 0
     errors: list[str] = []
     valid_cats = set(categories.get_all_category_names())
@@ -850,14 +993,23 @@ def parse_receipts(conn) -> tuple[int, list[str]]:
     ).fetchall()
 
     cat_examples = _get_category_examples(conn)
-    system_prompt = _build_receipt_parse_prompt(category_examples=cat_examples)
-    for row in rows:
+    total_receipts = len(rows)
+    for idx, row in enumerate(rows, 1):
+        still_pending = conn.execute(
+            "SELECT llm_processed FROM receipts WHERE id = ?", (row["id"],)
+        ).fetchone()
+        if still_pending is None or still_pending["llm_processed"]:
+            continue
+
+        logger.info("Parsing receipt %d/%d (id=%d, date=%s)", idx, total_receipts, row["id"], row["date"])
+        if step_callback:
+            step_callback(f"Parsing receipt {idx}/{total_receipts}", idx, total_receipts)
         user_prompt = json.dumps(
             {"pass1_text": row["ocr_text_pass1"] or "", "pass2_text": row["ocr_text_pass2"] or ""}
         )
         try:
             response, parse_warnings = _parse_receipt_response(
-                system_prompt, user_prompt, row["id"], cat_examples,
+                user_prompt, row["id"], cat_examples,
             )
         except LLMJSONError as exc:
             msg = str(exc)
@@ -970,6 +1122,10 @@ def parse_receipts(conn) -> tuple[int, list[str]]:
 
         conn.commit()
         processed += 1
+        logger.info(
+            "Receipt %d done: merchant=%s, items=%d",
+            row["id"], response.get("merchant_name"), len(aligned),
+        )
 
     return processed, errors
 
@@ -985,14 +1141,13 @@ def parse_single_receipt(conn, receipt_id: int, keep_alive: str | None = None) -
         return
 
     cat_examples = _get_category_examples(conn)
-    system_prompt = _build_receipt_parse_prompt(category_examples=cat_examples)
     user_prompt = json.dumps(
         {"pass1_text": row["ocr_text_pass1"] or "", "pass2_text": row["ocr_text_pass2"] or ""}
     )
 
     try:
         response, parse_warnings = _parse_receipt_response(
-            system_prompt, user_prompt, receipt_id, cat_examples,
+            user_prompt, receipt_id, cat_examples,
         )
     except LLMJSONError as exc:
         logger.error(str(exc))
@@ -1139,7 +1294,7 @@ def run_batch(progress_callback=None, step_callback=None) -> LLMBatchSummary:
         try:
             if step_callback:
                 step_callback("Parsing receipts", 0, 0)
-            parsed, errors = parse_receipts(conn)
+            parsed, errors = parse_receipts(conn, step_callback=step_callback)
             summary.receipts_parsed = parsed
             summary.errors.extend(errors)
         except Exception as exc:  # noqa: BLE001

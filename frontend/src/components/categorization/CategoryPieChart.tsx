@@ -8,12 +8,19 @@ const PALETTE = [
   "#56d364", "#ffa657", "#ff9bce", "#76e3ea", "#9098a8",
 ];
 
+function stableHash(str: string): number {
+  let h = 0;
+  for (let i = 0; i < str.length; i++) {
+    h = ((h << 5) - h + str.charCodeAt(i)) | 0;
+  }
+  return Math.abs(h);
+}
+
 function buildColorMap(allNames: string[]): Record<string, string> {
-  const sorted = [...allNames].sort();
   const map: Record<string, string> = {};
-  sorted.forEach((name, i) => {
-    map[name] = PALETTE[i % PALETTE.length];
-  });
+  for (const name of allNames) {
+    map[name] = PALETTE[stableHash(name) % PALETTE.length];
+  }
   return map;
 }
 

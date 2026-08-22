@@ -1,12 +1,9 @@
-"""Wrapper over Ollama's OpenAI-compatible endpoint, plus a guaranteed unload.
+"""Wrapper over Ollama's native /api/chat endpoint.
 
-Categorization/parsing calls go through the standard OpenAI-compatible
-endpoint (openai.OpenAI pointed at OLLAMA_BASE_URL). Passthrough of Ollama's
-non-standard `keep_alive` field via that endpoint's `extra_body` is not
-guaranteed across Ollama versions, so unload_model() makes one final, separate
-call to Ollama's *native* /api/chat with "keep_alive": 0 - this is what
-process_llm.py calls once at the very end of the whole nightly batch, not
-after every step. See docs/setup_ollama.md for the version caveat.
+All LLM calls go through Ollama's native API (not the OpenAI-compatible
+endpoint) so we can use `format` for schema-constrained decoding and
+`think: false` to disable qwen3's reasoning mode. unload_model() uses the
+same endpoint with keep_alive=0 at the end of the nightly batch.
 """
 
 from __future__ import annotations
@@ -15,7 +12,6 @@ import json
 import re
 
 import requests
-from openai import OpenAI
 
 from hungryhungry import config
 from hungryhungry.logging_setup import get_logger
@@ -46,37 +42,53 @@ def _fix_json(text: str) -> str:
     return text
 
 
-def _client() -> OpenAI:
-    # Ollama ignores the API key but the OpenAI SDK requires a non-empty string.
-    return OpenAI(base_url=config.OLLAMA_BASE_URL, api_key="ollama")
+def _chat_native(
+    messages: list[dict], model: str, json_schema: dict | None = None,
+) -> str:
+    """Calls Ollama's native /api/chat — required for the `format` parameter
+    (schema-constrained decoding), which the OpenAI-compatible endpoint
+    does not reliably forward via extra_body."""
+    body: dict = {
+        "model": model,
+        "messages": messages,
+        "stream": False,
+        "options": {"temperature": 0, "num_predict": 4096},
+        "think": False,
+    }
+    if json_schema is not None:
+        body["format"] = json_schema
+    logger.info("Native API call to %s (schema=%s)", model, json_schema is not None)
+    resp = requests.post(
+        f"{_OLLAMA_NATIVE_BASE_URL}/api/chat",
+        json=body,
+        timeout=(5, 300),
+    )
+    resp.raise_for_status()
+    return resp.json().get("message", {}).get("content", "")
 
 
-def chat_json(system_prompt: str, user_prompt: str, model: str | None = None) -> dict:
-    """Calls the model with a system prompt demanding strict JSON output.
+def chat_json(
+    system_prompt: str,
+    user_prompt: str,
+    model: str | None = None,
+    json_schema: dict | None = None,
+) -> dict:
+    """Calls the model via Ollama's native API with thinking disabled.
 
-    Retries once with a stronger instruction if the first response doesn't
-    parse as JSON. Raises LLMJSONError if the retry also fails.
+    If json_schema is provided, passes it as `format` for constrained
+    decoding. Retries once on non-JSON. Raises LLMJSONError on double failure.
     """
     model = model or config.OLLAMA_MODEL
-    client = _client()
 
     messages = [
         {"role": "system", "content": system_prompt},
         {"role": "user", "content": user_prompt},
     ]
 
-    response = client.chat.completions.create(model=model, messages=messages)
-    content = response.choices[0].message.content
+    content = _chat_native(messages, model, json_schema)
 
     try:
         parsed = json.loads(_fix_json(content))
-        # Every caller's prompt asks for a JSON OBJECT of a specific shape
-        # (e.g. {"items_pass1": [...], ...}), but a small model sometimes
-        # emits a bare JSON array instead (confirmed by a real crash - a
-        # caller's response.get(...) blew up with 'list' object has no
-        # attribute 'get'). Treated the same as invalid JSON: retry with a
-        # stricter instruction rather than handing a caller a shape it
-        # never asked for and can't safely use.
         if not isinstance(parsed, dict):
             raise json.JSONDecodeError("expected a JSON object, got " + type(parsed).__name__, content, 0)
         return parsed
@@ -92,8 +104,8 @@ def chat_json(system_prompt: str, user_prompt: str, model: str | None = None) ->
             "no markdown formatting, no code fences, and no explanation.",
         }
     )
-    retry_response = client.chat.completions.create(model=model, messages=messages)
-    retry_content = retry_response.choices[0].message.content
+
+    retry_content = _chat_native(messages, model, json_schema)
 
     try:
         retry_parsed = json.loads(_fix_json(retry_content))

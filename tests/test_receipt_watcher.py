@@ -4,22 +4,18 @@ import pytest
 
 from hungryhungry import config, receipt_watcher
 from hungryhungry.db import db_setup
+from hungryhungry.db.db_setup import force_init_db
 
 
 @pytest.fixture
 def isolated_env(tmp_path, monkeypatch):
     monkeypatch.setattr(config, "DB_PATH", tmp_path / "test.db")
     monkeypatch.setattr(config, "RECEIPTS_DATA_DIR", tmp_path / "receipts_data")
-    # RECEIPTS_PENDING_DIR/RECEIPTS_PROCESSED_DIR are computed once from
-    # RECEIPTS_DATA_DIR at import time, not derived dynamically - patching
-    # RECEIPTS_DATA_DIR alone wouldn't redirect them, so they need their own
-    # monkeypatch too or tests would write into the real repo's data/ dir.
     monkeypatch.setattr(config, "RECEIPTS_PENDING_DIR", tmp_path / "receipts_data" / "pending")
     monkeypatch.setattr(config, "RECEIPTS_PROCESSED_DIR", tmp_path / "receipts_data" / "processed")
-    # Speed up the stability-polling loop for tests.
     monkeypatch.setattr(receipt_watcher, "STABILITY_CHECK_INTERVAL_SECONDS", 0.01)
     monkeypatch.setattr(receipt_watcher, "STABILITY_CHECKS_REQUIRED", 2)
-    db_setup.init_db(config.DB_PATH)
+    force_init_db(config.DB_PATH)
 
     watch_folder = tmp_path / "hfs_inbox"
     watch_folder.mkdir()

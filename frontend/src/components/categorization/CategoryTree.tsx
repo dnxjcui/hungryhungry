@@ -39,9 +39,8 @@ function layout(
   let cursor = x;
   for (const child of node.children) {
     const w = leafCount(child) * (nodeW + hGap) - hGap;
-    const childX = cursor + w / 2 - nodeW / 2;
     childPositions.push(
-      layout(child, childX, y + V_GAP + NODE_H, nodeW, hGap),
+      layout(child, cursor, y + V_GAP + NODE_H, nodeW, hGap),
     );
     cursor += w + hGap;
   }

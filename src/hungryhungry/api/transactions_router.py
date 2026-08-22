@@ -2,10 +2,15 @@
 
 from __future__ import annotations
 
+import json
+import queue
+import threading
+
 from fastapi import APIRouter, Query
 from pydantic import BaseModel
+from starlette.responses import StreamingResponse
 
-from hungryhungry import categories
+from hungryhungry import categories, process_llm
 from hungryhungry.db import db_setup
 
 router = APIRouter(prefix="/transactions", tags=["transactions"])
@@ -55,3 +60,29 @@ def batch_update_category(body: BatchUpdateBody) -> dict:
         if merchant and cat:
             total_updated += categories.set_merchant_category(merchant, cat)
     return {"updated": total_updated}
+
+
+@router.post("/renormalize-merchants")
+def renormalize_merchants():
+    q: queue.Queue = queue.Queue()
+
+    def on_progress(raw, normalized, done, total):
+        q.put({"raw": raw, "normalized": normalized, "done": done, "total": total})
+
+    def run():
+        try:
+            result = process_llm.renormalize_merchants(progress_callback=on_progress)
+            q.put({"finished": True, **result})
+        except Exception as exc:
+            q.put({"finished": True, "error": str(exc), "updated": 0, "candidates": 0})
+
+    threading.Thread(target=run, daemon=True).start()
+
+    def event_generator():
+        while True:
+            item = q.get()
+            yield f"data: {json.dumps(item)}\n\n"
+            if item.get("finished"):
+                break
+
+    return StreamingResponse(event_generator(), media_type="text/event-stream")

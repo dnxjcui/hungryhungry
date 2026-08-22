@@ -94,16 +94,18 @@ def _find_existing_by_hash(source_hash: str) -> int | None:
 def move_to_processed(conn, receipt_id: int, current_path: str) -> str:
     """Relocates a receipt's file from pending/ to processed/ once
     process_llm.parse_receipts() has finished with it, and updates
-    receipts.image_path to match. Keeps pending/ small (only what's left to
-    process) and lets a single receipt be reprocessed (move_to_pending)
-    without touching any other file. No-ops (returns the path unchanged) if
-    the file isn't where the DB thinks it is."""
+    receipts.image_path to match."""
     src = Path(current_path)
-    if not src.exists():
-        logger.warning(f"Receipt {receipt_id}'s file is missing, can't move to processed/: {src}")
-        return current_path
     config.RECEIPTS_PROCESSED_DIR.mkdir(parents=True, exist_ok=True)
     dest = config.RECEIPTS_PROCESSED_DIR / src.name
+    if src == dest or (src.resolve() == dest.resolve()):
+        return current_path
+    if not src.exists():
+        if dest.exists():
+            conn.execute("UPDATE receipts SET image_path = ? WHERE id = ?", (str(dest), receipt_id))
+            return str(dest)
+        logger.warning(f"Receipt {receipt_id}'s file is missing, can't move to processed/: {src}")
+        return current_path
     shutil.move(str(src), str(dest))
     conn.execute("UPDATE receipts SET image_path = ? WHERE id = ?", (str(dest), receipt_id))
     return str(dest)
@@ -114,11 +116,16 @@ def move_to_pending(conn, receipt_id: int, current_path: str) -> str:
     "Reprocess" action to put a single receipt's file back in the
     processing queue without touching any other receipt."""
     src = Path(current_path)
-    if not src.exists():
-        logger.warning(f"Receipt {receipt_id}'s file is missing, can't move to pending/: {src}")
-        return current_path
     config.RECEIPTS_PENDING_DIR.mkdir(parents=True, exist_ok=True)
     dest = config.RECEIPTS_PENDING_DIR / src.name
+    if src == dest or (src.resolve() == dest.resolve()):
+        return current_path
+    if not src.exists():
+        if dest.exists():
+            conn.execute("UPDATE receipts SET image_path = ? WHERE id = ?", (str(dest), receipt_id))
+            return str(dest)
+        logger.warning(f"Receipt {receipt_id}'s file is missing, can't move to pending/: {src}")
+        return current_path
     shutil.move(str(src), str(dest))
     conn.execute("UPDATE receipts SET image_path = ? WHERE id = ?", (str(dest), receipt_id))
     return str(dest)

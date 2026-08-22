@@ -124,13 +124,18 @@ def reprocess(receipt_id: int) -> dict:
             path = config.REPO_ROOT / path
 
         ocr_result = ocr.run_ocr(path)
+        pass1 = ocr_result.get("ocr_text_pass1") or ""
+        pass2 = ocr_result.get("ocr_text_pass2") or ""
         conn.execute(
             "UPDATE receipts SET ocr_text_pass1=?, ocr_text_pass2=?, "
             "ocr_pass1_method=?, ocr_pass2_method=?, updated_at=CURRENT_TIMESTAMP WHERE id=?",
-            (ocr_result["ocr_text_pass1"], ocr_result["ocr_text_pass2"],
+            (pass1, pass2,
              ocr_result["ocr_pass1_method"], ocr_result["ocr_pass2_method"], receipt_id),
         )
         conn.commit()
+
+        if not pass1.strip() and not pass2.strip():
+            return {"error": "OCR produced no text — the receipt image may be missing or unreadable"}
 
         process_llm.parse_single_receipt(conn, receipt_id, keep_alive="1m")
         conn.commit()
@@ -145,7 +150,7 @@ def reprocess(receipt_id: int) -> dict:
 def flagged_items() -> list[dict]:
     with db_setup.get_connection() as conn:
         rows = conn.execute(
-            "SELECT ri.id, r.date, r.llm_merchant_name, ri.item_name, "
+            "SELECT ri.id, ri.receipt_id, r.date, r.llm_merchant_name, ri.item_name, "
             "ri.price_pass1, ri.price_pass2, ri.price_final "
             "FROM receipt_items ri JOIN receipts r ON r.id = ri.receipt_id "
             "WHERE ri.verification_status = 'needs_review' AND r.is_removed = 0 "

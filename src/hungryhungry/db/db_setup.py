@@ -16,6 +16,9 @@ from pathlib import Path
 from typing import Iterator
 
 from hungryhungry import config
+from hungryhungry.logging_setup import get_logger
+
+logger = get_logger(__name__)
 
 SCHEMA_PATH = Path(__file__).resolve().parent / "schema.sql"
 CURRENT_SCHEMA_VERSION = 12
@@ -164,11 +167,9 @@ def _migrate_category_root(conn: sqlite3.Connection) -> None:
         "WHERE category IS NOT NULL AND category NOT IN "
         "(SELECT name FROM categories)"
     ).fetchall()
-    for row in orphan_cats:
-        conn.execute(
-            "INSERT OR IGNORE INTO categories (name, parent_id) VALUES (?, ?)",
-            (row[0], root_id),
-        )
+    if orphan_cats:
+        names = [r[0] for r in orphan_cats]
+        logger.warning("Orphan category strings in DB (not promoted to tree): %s", names)
 
 
 def _populate_merchant_db(conn: sqlite3.Connection) -> None:
@@ -352,13 +353,50 @@ def backup_db_file(db_path: Path | None = None) -> Path | None:
     return backup_path
 
 
+_SEED_CATEGORIES = [
+    "Food", "Transportation", "Utilities", "Entertainment",
+    "Shopping", "Health", "Housing", "Income", "Subscriptions",
+]
+_SEED_CHILDREN = {"Food": ["Groceries", "Dining"]}
+
+
+def _seed_categories(conn: sqlite3.Connection) -> None:
+    """Populates the default category tree on a brand-new database.
+    Only runs when the categories table is completely empty."""
+    count = conn.execute("SELECT COUNT(*) FROM categories").fetchone()[0]
+    if count > 0:
+        return
+    conn.execute(
+        "INSERT INTO categories (name) VALUES (?)", (_ROOT_CATEGORY_NAME,)
+    )
+    root_id = conn.execute("SELECT last_insert_rowid()").fetchone()[0]
+    for name in _SEED_CATEGORIES:
+        conn.execute(
+            "INSERT INTO categories (name, parent_id) VALUES (?, ?)",
+            (name, root_id),
+        )
+        parent_id = conn.execute("SELECT last_insert_rowid()").fetchone()[0]
+        for child in _SEED_CHILDREN.get(name, []):
+            conn.execute(
+                "INSERT INTO categories (name, parent_id) VALUES (?, ?)",
+                (child, parent_id),
+            )
+    logger.info("Seeded default categories (first-time setup)")
+
+
+_db_initialized: set[Path] = set()
+
+
 def init_db(db_path: Path | None = None) -> None:
     """Create the database file and apply the schema if not already present."""
     db_path = db_path or config.DB_PATH
+    if db_path in _db_initialized:
+        return
     db_path.parent.mkdir(parents=True, exist_ok=True)
 
     with sqlite3.connect(db_path) as conn:
         conn.executescript(SCHEMA_PATH.read_text())
+        _seed_categories(conn)
         _apply_added_columns(conn)
         _backfill_brokerage_kind(conn)
         _migrate_custom_categories_table(conn)
@@ -378,6 +416,14 @@ def init_db(db_path: Path | None = None) -> None:
                 "UPDATE schema_version SET version = ?", (CURRENT_SCHEMA_VERSION,)
             )
         conn.commit()
+    _db_initialized.add(db_path)
+
+
+def force_init_db(db_path: Path | None = None) -> None:
+    """Clears the init flag and re-runs init_db — for tests that need fresh DBs."""
+    db_path = db_path or config.DB_PATH
+    _db_initialized.discard(db_path)
+    init_db(db_path)
 
 
 @contextmanager

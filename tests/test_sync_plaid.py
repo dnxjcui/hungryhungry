@@ -5,6 +5,7 @@ import pytest
 
 from hungryhungry import config, sync_plaid
 from hungryhungry.db import db_setup
+from hungryhungry.db.db_setup import force_init_db
 from hungryhungry.sync_plaid import _map_account_type
 
 FAKE_ACCOUNT = {
@@ -42,7 +43,7 @@ def isolated_env(tmp_path, monkeypatch):
     empty_env_path.write_text("")
     monkeypatch.setattr(config, "ENV_PATH", empty_env_path)
     monkeypatch.setenv("PLAID_ACCESS_TOKEN_CHASE", "fake-access-token")
-    db_setup.init_db(config.DB_PATH)
+    force_init_db(config.DB_PATH)
     with db_setup.get_connection() as conn:
         conn.execute(
             "INSERT INTO plaid_items (item_id, institution_name, access_token_env_var) "
@@ -141,7 +142,7 @@ def test_run_sync_picks_up_a_token_written_to_env_file_after_process_start(tmp_p
     monkeypatch.setattr(config, "ENV_PATH", env_path)
     monkeypatch.delenv("PLAID_ACCESS_TOKEN_CHASE", raising=False)
 
-    db_setup.init_db(config.DB_PATH)
+    force_init_db(config.DB_PATH)
     with db_setup.get_connection() as conn:
         conn.execute(
             "INSERT INTO plaid_items (item_id, institution_name, access_token_env_var) "

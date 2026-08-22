@@ -3,10 +3,12 @@ import { apiGet, apiPost, apiFetch } from "../../api/client";
 import type { Receipt } from "../../types";
 import ReceiptsTable from "./ReceiptsTable";
 import DuplicateCompare from "./DuplicateCompare";
+import PriceReview from "./PriceReview";
 import "./ReceiptsPage.css";
 
 interface FlaggedItem {
   id: number;
+  receipt_id: number;
   date: string | null;
   llm_merchant_name: string | null;
   item_name: string;
@@ -100,13 +102,6 @@ export default function ReceiptsPage() {
     handleUpload();
   };
 
-  const handleCorrection = async (itemId: number, price: number) => {
-    await apiPost("/receipts/save-corrections", {
-      corrections: [{ item_id: itemId, correct_price: price }],
-    });
-    loadData();
-  };
-
   const handleLink = async (receiptId: number, txnId: number) => {
     await apiPost(`/receipts/${receiptId}/link/${txnId}`);
     loadData();
@@ -154,29 +149,9 @@ export default function ReceiptsPage() {
         <section className="review-section">
           <h2>Items Needing Price Review</h2>
           <p className="section-hint">
-            The two OCR passes disagreed on these prices — confirm or correct.
+            The two OCR passes disagreed on these prices — click a suggested price or enter your own.
           </p>
-          <table className="review-table">
-            <thead>
-              <tr>
-                <th>Merchant</th>
-                <th>Item</th>
-                <th className="right">Pass 1</th>
-                <th className="right">Pass 2</th>
-                <th className="right">Correct</th>
-                <th></th>
-              </tr>
-            </thead>
-            <tbody>
-              {flagged.map((f) => (
-                <FlaggedRow
-                  key={f.id}
-                  item={f}
-                  onSave={handleCorrection}
-                />
-              ))}
-            </tbody>
-          </table>
+          <PriceReview items={flagged} onRefresh={loadData} />
         </section>
       )}
 
@@ -234,46 +209,5 @@ export default function ReceiptsPage() {
         <ReceiptsTable receipts={receipts} onRefresh={loadData} />
       </section>
     </div>
-  );
-}
-
-function FlaggedRow({
-  item,
-  onSave,
-}: {
-  item: FlaggedItem;
-  onSave: (id: number, price: number) => void;
-}) {
-  const [price, setPrice] = useState(
-    item.price_final != null ? String(item.price_final) : ""
-  );
-
-  return (
-    <tr>
-      <td>{item.llm_merchant_name ?? "--"}</td>
-      <td>{item.item_name}</td>
-      <td className="right">{fmt(item.price_pass1)}</td>
-      <td className="right">{fmt(item.price_pass2)}</td>
-      <td className="right">
-        <input
-          type="number"
-          step="0.01"
-          className="price-input"
-          value={price}
-          onChange={(e) => setPrice(e.target.value)}
-        />
-      </td>
-      <td>
-        <button
-          className="save-btn"
-          onClick={() => {
-            const p = parseFloat(price);
-            if (!isNaN(p)) onSave(item.id, p);
-          }}
-        >
-          Save
-        </button>
-      </td>
-    </tr>
   );
 }

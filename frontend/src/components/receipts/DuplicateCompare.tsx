@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { apiPost } from "../../api/client";
+import ImageLightbox from "./ImageLightbox";
 import "./DuplicateCompare.css";
 
 interface DuplicatePair {
@@ -44,6 +45,7 @@ interface Props {
 
 export default function DuplicateCompare({ duplicates, onRefresh }: Props) {
   const [idx, setIdx] = useState(0);
+  const [lightboxSrc, setLightboxSrc] = useState<string | null>(null);
 
   if (duplicates.length === 0) {
     return <p className="text-muted">No possible duplicates right now.</p>;
@@ -98,7 +100,12 @@ export default function DuplicateCompare({ duplicates, onRefresh }: Props) {
       <div className="dup-side-by-side">
         <div className="dup-card">
           <h3>Flagged Receipt</h3>
-          <div className="dup-image-box">
+          <div
+            className="dup-image-box"
+            style={{ cursor: "pointer" }}
+            onClick={() => setLightboxSrc(`/api/receipts/${pair.id}/image`)}
+            title="Click to enlarge"
+          >
             <img
               src={`/api/receipts/${pair.id}/image`}
               alt="Flagged receipt"
@@ -121,7 +128,12 @@ export default function DuplicateCompare({ duplicates, onRefresh }: Props) {
 
         <div className="dup-card">
           <h3>Original Receipt</h3>
-          <div className="dup-image-box">
+          <div
+            className="dup-image-box"
+            style={{ cursor: "pointer" }}
+            onClick={() => setLightboxSrc(`/api/receipts/${pair.original_id}/image`)}
+            title="Click to enlarge"
+          >
             <img
               src={`/api/receipts/${pair.original_id}/image`}
               alt="Original receipt"
@@ -151,6 +163,14 @@ export default function DuplicateCompare({ duplicates, onRefresh }: Props) {
           No, keep it
         </button>
       </div>
+
+      {lightboxSrc && (
+        <ImageLightbox
+          src={lightboxSrc}
+          alt="Receipt"
+          onClose={() => setLightboxSrc(null)}
+        />
+      )}
     </div>
   );
 }

@@ -2,6 +2,7 @@ import pytest
 
 from hungryhungry import categories, config
 from hungryhungry.db import db_setup
+from hungryhungry.db.db_setup import force_init_db
 
 ROOT_NAME = "All Spending (Other By Default)"
 
@@ -9,7 +10,7 @@ ROOT_NAME = "All Spending (Other By Default)"
 @pytest.fixture
 def db(tmp_path, monkeypatch):
     monkeypatch.setattr(config, "DB_PATH", tmp_path / "test.db")
-    db_setup.init_db(config.DB_PATH)
+    force_init_db(config.DB_PATH)
     return config.DB_PATH
 
 

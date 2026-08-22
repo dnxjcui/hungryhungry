@@ -2,12 +2,13 @@ import pytest
 
 from hungryhungry import config, matching
 from hungryhungry.db import db_setup
+from hungryhungry.db.db_setup import force_init_db
 
 
 @pytest.fixture
 def db_with_account(tmp_path, monkeypatch):
     monkeypatch.setattr(config, "DB_PATH", tmp_path / "test.db")
-    db_setup.init_db(config.DB_PATH)
+    force_init_db(config.DB_PATH)
     with db_setup.get_connection() as conn:
         conn.execute("INSERT INTO accounts (name, type) VALUES ('Checking', 'checking')")
         conn.commit()

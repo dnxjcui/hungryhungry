@@ -84,7 +84,7 @@ def env_var_for_institution(institution_name: str) -> str:
 # --- Ollama ---
 OLLAMA_BASE_URL = _get("OLLAMA_BASE_URL", "http://localhost:11434/v1")
 OLLAMA_MODEL = _get("OLLAMA_MODEL", "qwen2.5:3b")
-OLLAMA_MODEL_PRODUCTION = _get("OLLAMA_MODEL_PRODUCTION", "qwen2.5:7b")
+OLLAMA_MODEL_PRODUCTION = _get("OLLAMA_MODEL_PRODUCTION", "qwen3:8b")
 
 # --- OCR ---
 TESSERACT_CMD_PATH = _get(

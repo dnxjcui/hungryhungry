@@ -4,6 +4,7 @@ import pytest
 
 from hungryhungry import config, process_llm
 from hungryhungry.db import db_setup
+from hungryhungry.db.db_setup import force_init_db
 from hungryhungry.llm_client import LLMJSONError
 
 
@@ -17,7 +18,7 @@ def _mock_external_services():
 @pytest.fixture
 def db_with_receipt(tmp_path, monkeypatch):
     monkeypatch.setattr(config, "DB_PATH", tmp_path / "test.db")
-    db_setup.init_db(config.DB_PATH)
+    force_init_db(config.DB_PATH)
 
     with db_setup.get_connection() as conn:
         conn.execute(
@@ -32,7 +33,7 @@ def db_with_receipt(tmp_path, monkeypatch):
 @pytest.fixture
 def db_with_uncategorized_transactions(tmp_path, monkeypatch):
     monkeypatch.setattr(config, "DB_PATH", tmp_path / "test.db")
-    db_setup.init_db(config.DB_PATH)
+    force_init_db(config.DB_PATH)
 
     with db_setup.get_connection() as conn:
         conn.execute(
@@ -217,19 +218,29 @@ def test_resolve_item_missing_from_one_pass_needs_review():
     assert resolved["include_in_totals"] is False
 
 
+def _make_cat_response(names, category="Shopping"):
+    """Helper: builds a categorization response for the two-call pattern."""
+    return {"items": [{"name": n, "category": category, "suggested_category": None} for n in names]}
+
+
 def test_parse_receipts_inserts_verified_and_flagged_items(db_with_receipt):
-    fake_response = {
+    extraction_response = {
         "merchant_name": "Trader Joe's",
         "total": 5.48,
+        "subtotal": None,
+        "tax": None,
+        "purchase_date": None,
         "items_pass1": [
             {"name": "Bananas", "price": 1.99, "quantity": 1},
             {"name": "Milk", "price": 3.49, "quantity": 1},
         ],
         "items_pass2": [
             {"name": "Bananas", "price": 1.99, "quantity": 1},
-            {"name": "Milk", "price": 3.40, "quantity": 1},  # disagrees
+            {"name": "Milk", "price": 3.40, "quantity": 1},
         ],
     }
+    cat_response = _make_cat_response(["Bananas", "Milk"], "Groceries")
+
     with db_setup.get_connection() as conn:
         conn.execute(
             "UPDATE receipts SET ocr_text_pass1='x', ocr_text_pass2='y', "
@@ -237,7 +248,10 @@ def test_parse_receipts_inserts_verified_and_flagged_items(db_with_receipt):
         )
         conn.commit()
 
-    with patch("hungryhungry.process_llm.llm_client.chat_json", return_value=fake_response):
+    with patch(
+        "hungryhungry.process_llm.llm_client.chat_json",
+        side_effect=[extraction_response, cat_response],
+    ):
         with db_setup.get_connection() as conn:
             processed, errors = process_llm.parse_receipts(conn)
 
@@ -266,33 +280,36 @@ def test_parse_receipts_inserts_verified_and_flagged_items(db_with_receipt):
 def test_parse_receipts_retries_when_items_dont_cover_the_subtotal(db_with_receipt):
     """Real bug: a 3-item Amazon receipt where the model's first attempt
     only extracted 1 item, missing ~$36 of a ~$56 subtotal despite the OCR
-    text clearly containing all three - confirmed by reading the receipt's
-    actual stored OCR text. The fix retries once with a stronger prompt and
-    keeps whichever attempt covers more of the reported subtotal."""
+    text clearly containing all three."""
     incomplete_response = {
         "merchant_name": "Amazon.com",
         "total": 49.94,
-        "subtotal": 49.94,  # matches the complete_response's 3-item sum below
+        "subtotal": 49.94,
         "tax": None,
-        "items_pass1": [{"name": "Kasa Smart Plug", "price": 13.96, "quantity": 1, "category": "Shopping"}],
-        "items_pass2": [{"name": "Kasa Smart Plug", "price": 13.96, "quantity": 1, "category": "Shopping"}],
+        "purchase_date": None,
+        "items_pass1": [{"name": "Kasa Smart Plug", "price": 13.96, "quantity": 1}],
+        "items_pass2": [{"name": "Kasa Smart Plug", "price": 13.96, "quantity": 1}],
     }
     complete_response = {
         "merchant_name": "Amazon.com",
         "total": 49.94,
         "subtotal": 49.94,
         "tax": None,
+        "purchase_date": None,
         "items_pass1": [
-            {"name": "Kitchen Tongs", "price": 5.99, "quantity": 1, "category": "Shopping"},
-            {"name": "Vinyl Record Player", "price": 29.99, "quantity": 1, "category": "Shopping"},
-            {"name": "Kasa Smart Plug", "price": 13.96, "quantity": 1, "category": "Shopping"},
+            {"name": "Kitchen Tongs", "price": 5.99, "quantity": 1},
+            {"name": "Vinyl Record Player", "price": 29.99, "quantity": 1},
+            {"name": "Kasa Smart Plug", "price": 13.96, "quantity": 1},
         ],
         "items_pass2": [
-            {"name": "Kitchen Tongs", "price": 5.99, "quantity": 1, "category": "Shopping"},
-            {"name": "Vinyl Record Player", "price": 29.99, "quantity": 1, "category": "Shopping"},
-            {"name": "Kasa Smart Plug", "price": 13.96, "quantity": 1, "category": "Shopping"},
+            {"name": "Kitchen Tongs", "price": 5.99, "quantity": 1},
+            {"name": "Vinyl Record Player", "price": 29.99, "quantity": 1},
+            {"name": "Kasa Smart Plug", "price": 13.96, "quantity": 1},
         ],
     }
+    cat_response = _make_cat_response(
+        ["Kitchen Tongs", "Vinyl Record Player", "Kasa Smart Plug"], "Shopping"
+    )
     with db_setup.get_connection() as conn:
         conn.execute(
             "UPDATE receipts SET ocr_text_pass1='x', ocr_text_pass2='y', "
@@ -302,14 +319,14 @@ def test_parse_receipts_retries_when_items_dont_cover_the_subtotal(db_with_recei
 
     with patch(
         "hungryhungry.process_llm.llm_client.chat_json",
-        side_effect=[incomplete_response, complete_response],
+        side_effect=[incomplete_response, complete_response, cat_response],
     ) as mock_chat_json:
         with db_setup.get_connection() as conn:
             processed, errors = process_llm.parse_receipts(conn)
 
-    assert mock_chat_json.call_count == 2  # original attempt + one retry
+    assert mock_chat_json.call_count == 3  # extraction + retry + categorization
     assert processed == 1
-    assert errors == []  # the retry succeeded, nothing left to flag
+    assert errors == []
 
     with db_setup.get_connection() as conn:
         items = conn.execute("SELECT item_name FROM receipt_items ORDER BY sort_order").fetchall()
@@ -322,9 +339,11 @@ def test_parse_receipts_flags_receipt_if_still_incomplete_after_retry(db_with_re
         "total": 59.29,
         "subtotal": 55.93,
         "tax": None,
-        "items_pass1": [{"name": "Kasa Smart Plug", "price": 13.96, "quantity": 1, "category": "Shopping"}],
-        "items_pass2": [{"name": "Kasa Smart Plug", "price": 13.96, "quantity": 1, "category": "Shopping"}],
+        "purchase_date": None,
+        "items_pass1": [{"name": "Kasa Smart Plug", "price": 13.96, "quantity": 1}],
+        "items_pass2": [{"name": "Kasa Smart Plug", "price": 13.96, "quantity": 1}],
     }
+    cat_response = _make_cat_response(["Kasa Smart Plug"], "Shopping")
     with db_setup.get_connection() as conn:
         conn.execute(
             "UPDATE receipts SET ocr_text_pass1='x', ocr_text_pass2='y', "
@@ -333,21 +352,24 @@ def test_parse_receipts_flags_receipt_if_still_incomplete_after_retry(db_with_re
         conn.commit()
 
     with patch(
-        "hungryhungry.process_llm.llm_client.chat_json", return_value=still_incomplete_response
-    ) as mock_chat_json, patch(
-        "hungryhungry.process_llm._call_llm_with_tools", return_value=still_incomplete_response
+        "hungryhungry.process_llm.llm_client.chat_json",
+        side_effect=[
+            still_incomplete_response,  # extraction
+            still_incomplete_response,  # completeness retry
+            still_incomplete_response,  # sum-mismatch retry
+            cat_response,              # categorization
+        ],
     ):
         with db_setup.get_connection() as conn:
             processed, errors = process_llm.parse_receipts(conn)
 
-    assert mock_chat_json.call_count == 2
-    assert processed == 1  # still processed - partial data beats none
+    assert processed == 1
     assert len(errors) == 1
     assert "review" in errors[0]
 
     with db_setup.get_connection() as conn:
         items = conn.execute("SELECT item_name FROM receipt_items").fetchall()
-    assert len(items) == 1  # whatever was extracted is still saved, not discarded
+    assert len(items) == 1
 
 
 def test_extraction_looks_incomplete_ignores_receipts_without_a_reported_subtotal(db_with_receipt):
@@ -357,13 +379,16 @@ def test_extraction_looks_incomplete_ignores_receipts_without_a_reported_subtota
 
 
 def test_parse_receipts_adds_a_separate_tax_line_item(db_with_receipt):
-    fake_response = {
+    extraction_response = {
         "merchant_name": "Trader Joe's",
         "total": 2.45,
+        "subtotal": None,
         "tax": 0.46,
-        "items_pass1": [{"name": "Bananas", "price": 1.99, "quantity": 1, "category": "Groceries"}],
-        "items_pass2": [{"name": "Bananas", "price": 1.99, "quantity": 1, "category": "Groceries"}],
+        "purchase_date": None,
+        "items_pass1": [{"name": "Bananas", "price": 1.99, "quantity": 1}],
+        "items_pass2": [{"name": "Bananas", "price": 1.99, "quantity": 1}],
     }
+    cat_response = _make_cat_response(["Bananas"], "Groceries")
     with db_setup.get_connection() as conn:
         conn.execute(
             "UPDATE receipts SET ocr_text_pass1='x', ocr_text_pass2='y', "
@@ -371,7 +396,10 @@ def test_parse_receipts_adds_a_separate_tax_line_item(db_with_receipt):
         )
         conn.commit()
 
-    with patch("hungryhungry.process_llm.llm_client.chat_json", return_value=fake_response):
+    with patch(
+        "hungryhungry.process_llm.llm_client.chat_json",
+        side_effect=[extraction_response, cat_response],
+    ):
         with db_setup.get_connection() as conn:
             process_llm.parse_receipts(conn)
 
@@ -380,7 +408,7 @@ def test_parse_receipts_adds_a_separate_tax_line_item(db_with_receipt):
 
     assert len(items) == 2
     assert items[0]["item_name"] == "Bananas"
-    assert items[0]["price_final"] == 1.99  # pre-tax, unchanged by the tax line
+    assert items[0]["price_final"] == 1.99
     assert items[1]["item_name"] == "Tax"
     assert items[1]["price_final"] == 0.46
     assert items[1]["include_in_totals"] == 1
@@ -388,13 +416,16 @@ def test_parse_receipts_adds_a_separate_tax_line_item(db_with_receipt):
 
 
 def test_parse_receipts_skips_tax_line_when_no_tax_reported(db_with_receipt):
-    fake_response = {
+    extraction_response = {
         "merchant_name": "Trader Joe's",
         "total": 1.99,
+        "subtotal": None,
         "tax": None,
-        "items_pass1": [{"name": "Bananas", "price": 1.99, "quantity": 1, "category": "Groceries"}],
-        "items_pass2": [{"name": "Bananas", "price": 1.99, "quantity": 1, "category": "Groceries"}],
+        "purchase_date": None,
+        "items_pass1": [{"name": "Bananas", "price": 1.99, "quantity": 1}],
+        "items_pass2": [{"name": "Bananas", "price": 1.99, "quantity": 1}],
     }
+    cat_response = _make_cat_response(["Bananas"], "Groceries")
     with db_setup.get_connection() as conn:
         conn.execute(
             "UPDATE receipts SET ocr_text_pass1='x', ocr_text_pass2='y', "
@@ -402,13 +433,16 @@ def test_parse_receipts_skips_tax_line_when_no_tax_reported(db_with_receipt):
         )
         conn.commit()
 
-    with patch("hungryhungry.process_llm.llm_client.chat_json", return_value=fake_response):
+    with patch(
+        "hungryhungry.process_llm.llm_client.chat_json",
+        side_effect=[extraction_response, cat_response],
+    ):
         with db_setup.get_connection() as conn:
             process_llm.parse_receipts(conn)
 
     with db_setup.get_connection() as conn:
         items = conn.execute("SELECT * FROM receipt_items").fetchall()
-    assert len(items) == 1  # no Tax row added
+    assert len(items) == 1
 
 
 def test_categorize_transactions_calls_progress_callback_with_total(
@@ -515,7 +549,7 @@ def test_suggest_categories_falls_back_to_top_level_for_bogus_parent(db_with_unc
 
 def test_suggest_categories_returns_empty_with_no_categorized_transactions(tmp_path, monkeypatch):
     monkeypatch.setattr(config, "DB_PATH", tmp_path / "empty.db")
-    db_setup.init_db(config.DB_PATH)
+    force_init_db(config.DB_PATH)
 
     assert process_llm.suggest_categories() == []
 
@@ -523,7 +557,7 @@ def test_suggest_categories_returns_empty_with_no_categorized_transactions(tmp_p
 @pytest.fixture
 def db_with_processed_receipt(tmp_path, monkeypatch):
     monkeypatch.setattr(config, "DB_PATH", tmp_path / "test.db")
-    db_setup.init_db(config.DB_PATH)
+    force_init_db(config.DB_PATH)
 
     with db_setup.get_connection() as conn:
         cur = conn.execute(
@@ -593,13 +627,20 @@ def test_parse_receipts_flags_duplicate_and_excludes_from_matching(db_with_proce
         new_receipt_id = cur.lastrowid
         conn.commit()
 
-    fake_response = {
+    extraction_response = {
         "merchant_name": "Amazon",
         "total": 21.48,
-        "items_pass1": [{"name": "Tide", "price": 21.48, "quantity": 1, "category": "Shopping"}],
-        "items_pass2": [{"name": "Tide", "price": 21.48, "quantity": 1, "category": "Shopping"}],
+        "subtotal": None,
+        "tax": None,
+        "purchase_date": None,
+        "items_pass1": [{"name": "Tide", "price": 21.48, "quantity": 1}],
+        "items_pass2": [{"name": "Tide", "price": 21.48, "quantity": 1}],
     }
-    with patch("hungryhungry.process_llm.llm_client.chat_json", return_value=fake_response):
+    cat_response = _make_cat_response(["Tide"], "Shopping")
+    with patch(
+        "hungryhungry.process_llm.llm_client.chat_json",
+        side_effect=[extraction_response, cat_response],
+    ):
         with db_setup.get_connection() as conn:
             process_llm.parse_receipts(conn)
 

@@ -65,36 +65,6 @@ CREATE TABLE IF NOT EXISTS category_deactivation_rows (
 CREATE INDEX IF NOT EXISTS idx_category_deactivation_rows_deactivation_id
     ON category_deactivation_rows(deactivation_id);
 
--- Seed categories. Idempotent (INSERT OR IGNORE by the UNIQUE name), so this
--- can just run on every init_db() call - if the user has since renamed or
--- removed one of these via the UI, IGNORE means this never resurrects it.
--- "All Spending (Other By Default)" is the single root; every other category
--- is a child of it.
-INSERT OR IGNORE INTO categories (name) VALUES
-    ('All Spending (Other By Default)');
-INSERT OR IGNORE INTO categories (name, parent_id)
-    SELECT 'Food', id FROM categories WHERE name = 'All Spending (Other By Default)';
-INSERT OR IGNORE INTO categories (name, parent_id)
-    SELECT 'Transportation', id FROM categories WHERE name = 'All Spending (Other By Default)';
-INSERT OR IGNORE INTO categories (name, parent_id)
-    SELECT 'Utilities', id FROM categories WHERE name = 'All Spending (Other By Default)';
-INSERT OR IGNORE INTO categories (name, parent_id)
-    SELECT 'Entertainment', id FROM categories WHERE name = 'All Spending (Other By Default)';
-INSERT OR IGNORE INTO categories (name, parent_id)
-    SELECT 'Shopping', id FROM categories WHERE name = 'All Spending (Other By Default)';
-INSERT OR IGNORE INTO categories (name, parent_id)
-    SELECT 'Health', id FROM categories WHERE name = 'All Spending (Other By Default)';
-INSERT OR IGNORE INTO categories (name, parent_id)
-    SELECT 'Housing', id FROM categories WHERE name = 'All Spending (Other By Default)';
-INSERT OR IGNORE INTO categories (name, parent_id)
-    SELECT 'Income', id FROM categories WHERE name = 'All Spending (Other By Default)';
-INSERT OR IGNORE INTO categories (name, parent_id)
-    SELECT 'Subscriptions', id FROM categories WHERE name = 'All Spending (Other By Default)';
-INSERT OR IGNORE INTO categories (name, parent_id)
-    SELECT 'Groceries', id FROM categories WHERE name = 'Food';
-INSERT OR IGNORE INTO categories (name, parent_id)
-    SELECT 'Dining', id FROM categories WHERE name = 'Food';
-
 -- A merchant -> category assignment the user has explicitly made (via the
 -- Categorization page's edit table), which then applies to every past AND
 -- future transaction from that merchant - future categorization checks

@@ -4,6 +4,7 @@ import pytest
 
 from hungryhungry import config, institutions
 from hungryhungry.db import db_setup
+from hungryhungry.db.db_setup import force_init_db
 
 
 @pytest.fixture
@@ -13,7 +14,7 @@ def isolated_env(tmp_path, monkeypatch):
     env_path.write_text("")
     monkeypatch.setattr(config, "ENV_PATH", env_path)
     monkeypatch.setenv("PLAID_ACCESS_TOKEN_CHASE", "fake-token")
-    db_setup.init_db(config.DB_PATH)
+    force_init_db(config.DB_PATH)
 
     with db_setup.get_connection() as conn:
         cur = conn.execute(

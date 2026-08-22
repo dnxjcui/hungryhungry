@@ -376,6 +376,43 @@ tolerance + date window. No fuzzy scoring.
 to see/edit raw bank names. Show raw bank name in grey next to normalized
 name in transaction rows.
 
+## 2026-08-21 — Tool calling removed from receipt parsing; schema-constrained output instead
+
+Ollama's tool-calling implementation for Qwen3 models is fundamentally
+broken at the template layer — multiple confirmed GitHub issues:
+- [#14601](https://github.com/ollama/ollama/issues/14601): Go template
+  renders `.Function` as a Go struct string, not JSON; tool calls emitted
+  inside unclosed `<think>` blocks
+- [#11135](https://github.com/ollama/ollama/issues/11135): Qwen3-32b
+  hallucinates wrong tools and missing arguments (even at 32B)
+- [#11538](https://github.com/ollama/ollama/issues/11538): After a few
+  turns, model emits tool calls as plaintext instead of `<tool_call>` format
+- [#15891](https://github.com/ollama/ollama/issues/15891): Broad
+  confirmation that tool calling is unreliable across Qwen models in Ollama
+
+The `sum_numbers` tool (letting the LLM verify its own item-price arithmetic)
+was theoretically sound but practically broken — the model was including
+receipt totals and non-item numbers in sum_numbers calls, producing wrong
+sums and infinite retry loops. Root cause was Ollama's template bugs, not
+our prompting.
+
+**Replacement**: schema-constrained JSON output via Ollama's native
+`/api/chat` endpoint with the `format` parameter. This guarantees valid
+JSON structure. Arithmetic verification (item prices vs receipt total) is
+done in Python by `_items_match_total()`, which was already the authoritative
+check. The `format` parameter does NOT work through Ollama's
+OpenAI-compatible endpoint (`/v1/chat/completions`) — it silently ignores
+`extra_body.format`. Native API is required.
+
+Receipt parsing was also split into two focused calls (extraction then
+categorization) to reduce the cognitive load on the small model.
+
+## 2026-08-21 — Model upgrade: qwen2.5:3b → qwen3:4b
+
+qwen3:4b matches qwen2.5:7b on general benchmarks (MMLU, MATH, coding)
+while using nearly the same VRAM as qwen2.5:3b (~2.5GB). Direct upgrade
+with no tradeoffs. Production model changed from qwen2.5:7b to qwen3:8b.
+
 ## 2026-08-20 — Category restructure
 
 "Other" renamed to "All Spending (Other By Default)" and made the single

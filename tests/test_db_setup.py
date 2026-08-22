@@ -1,6 +1,7 @@
 from pathlib import Path
 
 from hungryhungry.db import db_setup
+from hungryhungry.db.db_setup import force_init_db
 
 EXPECTED_TABLES = {
     "schema_version",
@@ -17,7 +18,7 @@ EXPECTED_TABLES = {
 def test_init_db_creates_all_tables(tmp_path: Path) -> None:
     db_path = tmp_path / "test.db"
 
-    db_setup.init_db(db_path)
+    force_init_db(db_path)
 
     with db_setup.get_connection(db_path) as conn:
         rows = conn.execute(
@@ -31,8 +32,8 @@ def test_init_db_creates_all_tables(tmp_path: Path) -> None:
 def test_init_db_is_idempotent(tmp_path: Path) -> None:
     db_path = tmp_path / "test.db"
 
-    db_setup.init_db(db_path)
-    db_setup.init_db(db_path)  # must not raise or duplicate schema_version rows
+    force_init_db(db_path)
+    force_init_db(db_path)  # must not raise or duplicate schema_version rows
 
     with db_setup.get_connection(db_path) as conn:
         count = conn.execute("SELECT COUNT(*) AS c FROM schema_version").fetchone()["c"]
@@ -42,7 +43,7 @@ def test_init_db_is_idempotent(tmp_path: Path) -> None:
 
 def test_get_connection_sets_pragmas(tmp_path: Path) -> None:
     db_path = tmp_path / "test.db"
-    db_setup.init_db(db_path)
+    force_init_db(db_path)
 
     with db_setup.get_connection(db_path) as conn:
         journal_mode = conn.execute("PRAGMA journal_mode").fetchone()[0]
@@ -54,7 +55,7 @@ def test_get_connection_sets_pragmas(tmp_path: Path) -> None:
 
 def test_account_type_check_constraint(tmp_path: Path) -> None:
     db_path = tmp_path / "test.db"
-    db_setup.init_db(db_path)
+    force_init_db(db_path)
 
     with db_setup.get_connection(db_path) as conn:
         try:
@@ -72,7 +73,7 @@ def test_account_type_check_constraint(tmp_path: Path) -> None:
 
 def test_backup_db_file_copies_current_contents(tmp_path: Path) -> None:
     db_path = tmp_path / "test.db"
-    db_setup.init_db(db_path)
+    force_init_db(db_path)
 
     backup_path = db_setup.backup_db_file(db_path)
 
@@ -92,7 +93,7 @@ def test_backfill_reclassifies_investment_only_items_as_brokerage(tmp_path: Path
     Fidelity), syncing it calls /transactions/sync and fails with
     ADDITIONAL_CONSENT_REQUIRED - confirmed against the real API."""
     db_path = tmp_path / "test.db"
-    db_setup.init_db(db_path)
+    force_init_db(db_path)
 
     with db_setup.get_connection(db_path) as conn:
         cur = conn.execute(
@@ -125,7 +126,7 @@ def test_backfill_reclassifies_investment_only_items_as_brokerage(tmp_path: Path
         )
         conn.commit()
 
-    db_setup.init_db(db_path)  # re-run to trigger the backfill against this data
+    force_init_db(db_path)  # re-run to trigger the backfill against this data
 
     with db_setup.get_connection(db_path) as conn:
         fidelity_kind = conn.execute(
