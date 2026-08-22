@@ -87,6 +87,13 @@
   font-size: 0.85rem;
 }
 
+.pr-page-hint {
+  font-size: 0.75rem;
+  color: var(--text-muted);
+  margin-top: 0.35rem;
+  font-style: italic;
+}
+
 .pr-detail-card {
   background: var(--bg-card);
   border: 1px solid var(--border);

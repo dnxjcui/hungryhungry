@@ -1,5 +1,5 @@
-import { useState } from "react";
-import { apiPost } from "../../api/client";
+import { useEffect, useState } from "react";
+import { apiGet, apiPost } from "../../api/client";
 import ImageLightbox from "./ImageLightbox";
 import "./PriceReview.css";
 
@@ -29,12 +29,25 @@ export default function PriceReview({ items, onRefresh }: Props) {
   const [price, setPrice] = useState("");
   const [saving, setSaving] = useState(false);
   const [lightbox, setLightbox] = useState(false);
+  const [pageCount, setPageCount] = useState(1);
+  const [itemPage, setItemPage] = useState(0);
 
-  if (items.length === 0) {
+  const item = items.length > 0 ? items[idx] : null;
+
+  useEffect(() => {
+    if (!item) return;
+    apiGet<{ pages: number }>(`/receipts/${item.receipt_id}/page-count`).then(
+      (r) => setPageCount(r.pages)
+    );
+    apiGet<{ page: number }>(
+      `/receipts/${item.receipt_id}/item-page/${item.id}`
+    ).then((r) => setItemPage(r.page));
+  }, [item?.receipt_id, item?.id]);
+
+  if (!item) {
     return <p className="text-muted">No items need price review.</p>;
   }
 
-  const item = items[idx];
   const displayPrice = price || (item.price_final != null ? String(item.price_final) : "");
 
   const goTo = (i: number) => {
@@ -58,6 +71,8 @@ export default function PriceReview({ items, onRefresh }: Props) {
       setPrice("");
     }
   };
+
+  const previewPage = pageCount > 1 ? itemPage : 0;
 
   return (
     <div className="price-review">
@@ -85,7 +100,7 @@ export default function PriceReview({ items, onRefresh }: Props) {
             title="Click to enlarge"
           >
             <img
-              src={`/api/receipts/${item.receipt_id}/image`}
+              src={`/api/receipts/${item.receipt_id}/image?page=${previewPage}`}
               alt="Receipt"
               loading="lazy"
             />
@@ -94,6 +109,11 @@ export default function PriceReview({ items, onRefresh }: Props) {
             <span className="pr-merchant">{item.llm_merchant_name ?? "Unknown"}</span>
             <span className="pr-date">{item.date ?? "--"}</span>
           </div>
+          {pageCount > 1 && (
+            <div className="pr-page-hint">
+              Showing page {previewPage + 1} of {pageCount} — click to browse all
+            </div>
+          )}
         </div>
 
         <div className="pr-detail-card">
@@ -155,6 +175,8 @@ export default function PriceReview({ items, onRefresh }: Props) {
           src={`/api/receipts/${item.receipt_id}/image`}
           alt={`Receipt from ${item.llm_merchant_name ?? "Unknown"}`}
           onClose={() => setLightbox(false)}
+          pageCount={pageCount}
+          initialPage={itemPage}
         />
       )}
     </div>

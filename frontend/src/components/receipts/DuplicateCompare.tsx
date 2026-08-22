@@ -1,5 +1,5 @@
-import { useState } from "react";
-import { apiPost } from "../../api/client";
+import { useEffect, useState } from "react";
+import { apiGet, apiPost } from "../../api/client";
 import ImageLightbox from "./ImageLightbox";
 import "./DuplicateCompare.css";
 
@@ -46,12 +46,21 @@ interface Props {
 export default function DuplicateCompare({ duplicates, onRefresh }: Props) {
   const [idx, setIdx] = useState(0);
   const [lightboxSrc, setLightboxSrc] = useState<string | null>(null);
+  const [lightboxPages, setLightboxPages] = useState(1);
 
-  if (duplicates.length === 0) {
+  const pair = duplicates.length > 0 ? duplicates[idx] : null;
+
+  useEffect(() => {
+    if (!lightboxSrc || !pair) return;
+    const receiptId = lightboxSrc.includes(`/${pair.original_id}/`) ? pair.original_id : pair.id;
+    apiGet<{ pages: number }>(`/receipts/${receiptId}/page-count`).then(
+      (r) => setLightboxPages(r.pages)
+    );
+  }, [lightboxSrc]);
+
+  if (!pair) {
     return <p className="text-muted">No possible duplicates right now.</p>;
   }
-
-  const pair = duplicates[idx];
 
   const handleConfirm = async () => {
     await apiPost(`/receipts/${pair.id}/confirm-duplicate`);
@@ -168,7 +177,8 @@ export default function DuplicateCompare({ duplicates, onRefresh }: Props) {
         <ImageLightbox
           src={lightboxSrc}
           alt="Receipt"
-          onClose={() => setLightboxSrc(null)}
+          onClose={() => { setLightboxSrc(null); setLightboxPages(1); }}
+          pageCount={lightboxPages}
         />
       )}
     </div>

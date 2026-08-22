@@ -6,7 +6,7 @@ import datetime as dt
 import io
 from pathlib import Path
 
-from fastapi import APIRouter, UploadFile, File
+from fastapi import APIRouter, Query, UploadFile, File
 from fastapi.responses import Response
 from pydantic import BaseModel
 from PIL import Image
@@ -55,20 +55,23 @@ def receipt_items(receipt_id: int) -> list[dict]:
     return [dict(r) for r in rows]
 
 
-@router.get("/{receipt_id}/image")
-def receipt_image(receipt_id: int) -> Response:
+def _resolve_receipt_path(receipt_id: int) -> Path | None:
     with db_setup.get_connection() as conn:
         row = conn.execute(
             "SELECT image_path FROM receipts WHERE id = ?", (receipt_id,)
         ).fetchone()
     if not row or not row["image_path"]:
-        return Response(status_code=404)
-
+        return None
     path = Path(row["image_path"])
     if not path.is_absolute():
         path = config.REPO_ROOT / path
+    return path if path.exists() else None
 
-    if not path.exists():
+
+@router.get("/{receipt_id}/image")
+def receipt_image(receipt_id: int, page: int = Query(0, ge=0)) -> Response:
+    path = _resolve_receipt_path(receipt_id)
+    if not path:
         return Response(status_code=404)
 
     suffix = path.suffix.lower()
@@ -84,11 +87,53 @@ def receipt_image(receipt_id: int) -> Response:
     if suffix == ".pdf":
         import pymupdf as fitz
         with fitz.open(str(path)) as doc:
-            page = doc[0]
-            pix = page.get_pixmap(matrix=fitz.Matrix(2, 2))
+            page_idx = min(page, len(doc) - 1)
+            pix = doc[page_idx].get_pixmap(matrix=fitz.Matrix(2, 2))
             return Response(content=pix.tobytes("png"), media_type="image/png")
 
     return Response(content=path.read_bytes(), media_type=f"image/{suffix.lstrip('.')}")
+
+
+@router.get("/{receipt_id}/page-count")
+def receipt_page_count(receipt_id: int) -> dict:
+    path = _resolve_receipt_path(receipt_id)
+    if not path:
+        return {"pages": 0}
+    if path.suffix.lower() == ".pdf":
+        import pymupdf as fitz
+        with fitz.open(str(path)) as doc:
+            return {"pages": len(doc)}
+    return {"pages": 1}
+
+
+@router.get("/{receipt_id}/item-page/{item_id}")
+def item_page(receipt_id: int, item_id: int) -> dict:
+    """Determine which page of a multi-page receipt an item most likely appears on."""
+    with db_setup.get_connection() as conn:
+        receipt = conn.execute(
+            "SELECT ocr_text_pass1 FROM receipts WHERE id = ?", (receipt_id,)
+        ).fetchone()
+        item = conn.execute(
+            "SELECT item_name, price_pass1, price_pass2 FROM receipt_items WHERE id = ? AND receipt_id = ?",
+            (item_id, receipt_id),
+        ).fetchone()
+    if not receipt or not item or not receipt["ocr_text_pass1"]:
+        return {"page": 0}
+
+    pages = receipt["ocr_text_pass1"].split("\n\f\n")
+    item_name = (item["item_name"] or "").lower()
+    prices = [p for p in [item["price_pass1"], item["price_pass2"]] if p is not None]
+
+    for i, page_text in enumerate(pages):
+        lower = page_text.lower()
+        if item_name and item_name in lower:
+            return {"page": i}
+        for price in prices:
+            price_str = f"{price:.2f}"
+            if price_str in page_text:
+                return {"page": i}
+
+    return {"page": 0}
 
 
 @router.post("/{receipt_id}/remove")
