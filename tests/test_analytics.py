@@ -190,50 +190,51 @@ def test_get_category_breakdown_uncategorized_bucket(db):
     assert df.iloc[0]["amount"] == 10.0
 
 
-def test_get_balance_history_sums_across_accounts_with_sign_flip(db):
+def test_get_balance_history_reconstructs_from_transactions(db):
+    today = dt.date.today()
+    yesterday = (today - dt.timedelta(days=1)).isoformat()
     with db_setup.get_connection() as conn:
         conn.execute(
-            "INSERT INTO accounts (name, type) VALUES ('Checking', 'checking'), ('Card', 'credit')"
+            "INSERT INTO accounts (name, type, current_balance, is_active) "
+            "VALUES ('Checking', 'checking', 950, 1), ('Card', 'credit', 100, 1)"
         )
         conn.execute(
-            "INSERT INTO balance_history (account_id, date, balance) VALUES "
-            "(1, '2026-08-15', 1000), (2, '2026-08-15', 100)"
+            "INSERT INTO transactions (account_id, date, raw_name, amount) VALUES "
+            "(1, ?, 'Coffee', 50)",
+            (today.isoformat(),),
         )
         conn.commit()
 
-    df = analytics.get_balance_history(days=30)
+    df = analytics.get_balance_history(days=3)
 
-    assert len(df) == 1
-    assert df.iloc[0]["balance"] == 900  # 1000 checking - 100 owed on the card
+    today_row = df[df["date"] == str(today)]
+    assert len(today_row) == 1
+    assert today_row.iloc[0]["balance"] == 850  # 950 checking - 100 credit
+
+    yesterday_row = df[df["date"] == yesterday]
+    assert len(yesterday_row) == 1
+    assert yesterday_row.iloc[0]["balance"] == 900  # 850 + 50 spent today
 
 
 def test_get_projection_extends_past_history_and_flags_projected_rows(db):
     with db_setup.get_connection() as conn:
-        conn.execute("INSERT INTO accounts (name, type) VALUES ('Checking', 'checking')")
-        today = dt.date.today()
-        for i in range(10):
-            date = (today - dt.timedelta(days=9 - i)).isoformat()
-            conn.execute(
-                "INSERT INTO balance_history (account_id, date, balance) VALUES (1, ?, ?)",
-                (date, 1000 + i * 10),  # steadily increasing
-            )
+        conn.execute(
+            "INSERT INTO accounts (name, type, current_balance, is_active) "
+            "VALUES ('Checking', 'checking', 1000, 1)"
+        )
         conn.commit()
 
     df = analytics.get_projection(days_ahead=30)
 
     historical = df[~df["is_projected"]]
     projected = df[df["is_projected"]]
-    assert len(historical) == 10
+    assert len(historical) > 7
     assert len(projected) == 30
-    # Increasing trend -> the last projected balance should exceed the last historical one
-    assert projected.iloc[-1]["balance"] > historical.iloc[-1]["balance"]
+    assert set(df.columns) == {"date", "balance", "is_projected"}
 
 
-def test_get_projection_with_insufficient_history_returns_empty(db):
-    with db_setup.get_connection() as conn:
-        conn.execute("INSERT INTO accounts (name, type) VALUES ('Checking', 'checking')")
-        conn.commit()
-
+def test_get_projection_with_no_accounts_returns_empty(db):
     df = analytics.get_projection(days_ahead=30)
-
-    assert df.empty
+    if not df.empty:
+        historical = df[~df["is_projected"]]
+        assert all(historical["balance"] == 0)

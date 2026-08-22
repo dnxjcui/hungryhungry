@@ -116,6 +116,15 @@ def category_flow(
     return {"nodes": nodes, "links": links}
 
 
+@router.get("/income-schedule")
+def income_schedule() -> list[dict]:
+    df = analytics.get_income_schedule()
+    if df.empty:
+        return []
+    df["date"] = df["date"].astype(str)
+    return df.to_dict(orient="records")
+
+
 @router.get("/balance-history")
 def balance_history(days: int = Query(90, ge=1, le=365)) -> list[dict]:
     df = analytics.get_balance_history(days=days)

@@ -1,0 +1,127 @@
+.income-page h1 {
+  margin-bottom: 0;
+}
+
+.income-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 1.5rem;
+  flex-wrap: wrap;
+  gap: 1rem;
+}
+
+.income-summary-cards {
+  display: flex;
+  gap: 1rem;
+}
+
+.income-stat {
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 0.6rem 1rem;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  min-width: 7rem;
+}
+
+.income-stat-label {
+  font-size: 0.7rem;
+  color: var(--text-muted);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.income-stat-value {
+  font-size: 1.05rem;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--success);
+}
+
+.income-table-section {
+  margin-top: 1.5rem;
+}
+
+.income-table-section h2 {
+  margin-bottom: 0.75rem;
+}
+
+.income-table-wrap {
+  overflow-x: auto;
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+
+.income-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.88rem;
+}
+
+.income-table th {
+  text-align: left;
+  padding: 0.6rem 0.75rem;
+  border-bottom: 1px solid var(--border);
+  color: var(--text-muted);
+  font-weight: 500;
+  font-size: 0.8rem;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+}
+
+.income-table td {
+  padding: 0.55rem 0.75rem;
+  border-bottom: 1px solid var(--border);
+}
+
+.income-table tbody tr:last-child td {
+  border-bottom: none;
+}
+
+.income-row.past {
+  opacity: 0.6;
+}
+
+.income-amount {
+  font-variant-numeric: tabular-nums;
+  font-weight: 500;
+}
+
+.income-notes {
+  color: var(--text-muted);
+  font-size: 0.82rem;
+}
+
+.income-badge {
+  display: inline-block;
+  padding: 0.15rem 0.5rem;
+  border-radius: 10px;
+  font-size: 0.72rem;
+  font-weight: 500;
+}
+
+.income-badge.received {
+  background: var(--success-muted, rgba(34, 197, 94, 0.15));
+  color: var(--success);
+}
+
+.income-badge.pending {
+  background: var(--accent-muted);
+  color: var(--accent);
+}
+
+.income-empty {
+  padding: 2rem;
+  text-align: center;
+}
+
+.income-empty code {
+  background: var(--bg-tertiary);
+  padding: 0.15rem 0.4rem;
+  border-radius: var(--radius-sm);
+  font-size: 0.85rem;
+}

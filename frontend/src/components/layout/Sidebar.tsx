@@ -6,6 +6,7 @@ const NAV_ITEMS = [
   { to: "/trends", label: "Trends" },
   { to: "/projections", label: "Projections" },
   { to: "/categorization", label: "Categorization" },
+  { to: "/income", label: "Income" },
   { to: "/receipts", label: "Receipts" },
   { to: "/link-bank", label: "Link Bank" },
 ];

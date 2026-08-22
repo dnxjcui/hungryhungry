@@ -117,9 +117,6 @@ RECEIPT_MATCH_AMOUNT_TOLERANCE = _get_float("RECEIPT_MATCH_AMOUNT_TOLERANCE", 0.
 RECEIPT_MATCH_DATE_WINDOW_DAYS = _get_int("RECEIPT_MATCH_DATE_WINDOW_DAYS", 3)
 ITEM_PRICE_DISCREPANCY_TOLERANCE = _get_float("ITEM_PRICE_DISCREPANCY_TOLERANCE", 0.02)
 
-# --- Projections (hardcoded per the original design; not DB-backed) ---
-# Fill these in with real recurring amounts before relying on the Projections
-# chart (Phase 6). Each entry: (label, amount, day_of_month). Positive amount
-# = income, negative = expense.
-UPCOMING_INCOME: list[tuple[str, float, int]] = []
-UPCOMING_EXPENSES: list[tuple[str, float, int]] = []
+# --- Income schedule ---
+# Projections read future income from data/income_schedule.csv (columns:
+# date, amount, source, notes). Edit the CSV directly to add/change payments.

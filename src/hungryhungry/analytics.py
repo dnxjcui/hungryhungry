@@ -162,37 +162,66 @@ def get_category_breakdown(start: dt.date, end: dt.date) -> pd.DataFrame:
 
 
 def get_balance_history(days: int = 90) -> pd.DataFrame:
-    """Total balance (net worth, using the same credit/loan sign flip as
-    get_net_worth) across all active accounts, per day, for the trailing
-    `days` days. Returns [date, balance]."""
-    start = (dt.date.today() - dt.timedelta(days=days)).isoformat()
+    """Reconstructs daily net worth by walking backwards from current
+    account balances through transaction history, filling in every day
+    (not just days with transactions)."""
+    today = dt.date.today()
+    start = max(
+        today - dt.timedelta(days=days),
+        dt.date(today.year, 1, 1),
+    )
+
     with db_setup.get_connection() as conn:
-        rows = conn.execute(
-            "SELECT bh.date, bh.balance, a.type FROM balance_history bh "
-            "JOIN accounts a ON a.id = bh.account_id "
-            "WHERE a.is_active = 1 AND bh.date >= ? ORDER BY bh.date",
-            (start,),
+        accounts = conn.execute(
+            "SELECT id, type, current_balance FROM accounts WHERE is_active = 1"
         ).fetchall()
 
-    if not rows:
+        daily_sums = conn.execute(
+            "SELECT date, SUM(amount) AS total FROM active_transactions "
+            "WHERE date >= ? GROUP BY date ORDER BY date DESC",
+            (start.isoformat(),),
+        ).fetchall()
+
+    current_nw = sum(
+        (a["current_balance"] or 0) * (-1 if a["type"] in ("credit", "loan") else 1)
+        for a in accounts
+    )
+    daily_amounts = {row["date"]: row["total"] for row in daily_sums}
+
+    result: list[dict] = []
+    nw = current_nw
+    d = today
+    while d >= start:
+        result.append({"date": d.isoformat(), "balance": round(nw, 2)})
+        nw += daily_amounts.get(d.isoformat(), 0.0)
+        d -= dt.timedelta(days=1)
+
+    result.reverse()
+
+    if not result:
         return pd.DataFrame(columns=["date", "balance"])
 
-    daily: dict[str, float] = {}
-    for row in rows:
-        signed = row["balance"] * (-1 if row["type"] in ("credit", "loan") else 1)
-        daily[row["date"]] = daily.get(row["date"], 0.0) + signed
+    df = pd.DataFrame(result)
+    df["date"] = pd.to_datetime(df["date"])
+    return df
 
-    df = pd.DataFrame(sorted(daily.items()), columns=["date", "balance"])
+
+def get_income_schedule() -> pd.DataFrame:
+    """Reads income schedule from data/income_schedule.csv."""
+    csv_path = config.REPO_ROOT / "data" / "income_schedule.csv"
+    if not csv_path.exists():
+        return pd.DataFrame(columns=["date", "amount", "source", "notes"])
+    df = pd.read_csv(csv_path)
     df["date"] = pd.to_datetime(df["date"])
     return df
 
 
 def get_projection(days_ahead: int = 30) -> pd.DataFrame:
-    """Linear regression on historical net worth (balance_history) plus the
-    hardcoded upcoming income/expenses from config.py, projected
-    `days_ahead` days out. Returns [date, balance, is_projected]."""
+    """Linear regression on reconstructed net worth history, with future
+    income from income_schedule.csv overlaid. Returns [date, balance,
+    is_projected]."""
     history = get_balance_history(days=90)
-    if len(history) < 2:
+    if len(history) < 7:
         return pd.DataFrame(columns=["date", "balance", "is_projected"])
 
     history = history.copy()
@@ -210,15 +239,17 @@ def get_projection(days_ahead: int = 30) -> pd.DataFrame:
     future_dates = [last_date + dt.timedelta(days=int(d - last_day_offset)) for d in future_offsets]
     projected = pd.DataFrame({"date": future_dates, "balance": predicted, "is_projected": True})
 
-    # Overlay hardcoded recurring income/expenses onto the regression line -
-    # applied cumulatively from the day they occur, per config.py's
-    # (label, amount, day_of_month) convention (positive = income).
-    cumulative_adjustment = 0.0
-    adjustments = sorted(config.UPCOMING_INCOME + config.UPCOMING_EXPENSES, key=lambda e: e[2])
-    for i, row in projected.iterrows():
-        for _label, amount, day_of_month in adjustments:
-            if row["date"].day == day_of_month:
-                cumulative_adjustment += amount
-        projected.at[i, "balance"] += cumulative_adjustment
+    income = get_income_schedule()
+    if not income.empty:
+        income_by_date = {
+            row["date"].strftime("%Y-%m-%d"): row["amount"]
+            for _, row in income.iterrows()
+        }
+        cumulative = 0.0
+        for i, row in projected.iterrows():
+            date_str = row["date"].strftime("%Y-%m-%d")
+            if date_str in income_by_date:
+                cumulative += income_by_date[date_str]
+            projected.at[i, "balance"] += cumulative
 
     return pd.concat([history, projected], ignore_index=True)
